@@ -1,0 +1,14 @@
+[Unit]
+Description=Firescrew WebUI Server
+After=network-online.target firescrew.service
+
+[Service]
+Type=simple
+User=johandh
+WorkingDirectory=/home/johandh/firescrew-main
+ExecStart=/home/johandh/firescrew-main/firescrew -s /home/johandh/firescrew-main/rec/hi :8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
