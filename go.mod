@@ -3,12 +3,10 @@ module github.com/8ff/firescrew
 go 1.27
 
 require (
-	github.com/8ff/onnxruntime_go v0.0.0-20230830191505-2b14a218432e
+	github.com/8ff/onnxruntime_go v0.0.0-20240904192313-7b5765bb9350
 	github.com/8ff/prettyTimer v0.0.0-20230830184900-c96793faf613
 	github.com/8ff/tuna v0.0.0-20230811173825-52af88c52674
-	github.com/asticode/go-astits v1.13.0
 	github.com/bluenviron/gortsplib/v3 v3.10.0
-	github.com/bluenviron/mediacommon v1.0.0
 	github.com/eclipse/paho.mqtt.golang v1.4.3
 	github.com/goki/freetype v1.0.1
 	github.com/hybridgroup/mjpeg v0.0.0-20140228234708-4680f319790e
@@ -18,7 +16,7 @@ require (
 )
 
 require (
-	github.com/asticode/go-astikit v0.30.0 // indirect
+	github.com/bluenviron/mediacommon v1.0.0 // indirect
 	github.com/google/uuid v1.3.0 // indirect
 	github.com/gorilla/websocket v1.5.0 // indirect
 	github.com/pion/randutil v0.1.0 // indirect

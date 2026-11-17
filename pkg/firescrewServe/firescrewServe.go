@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
     "os/exec"
@@ -59,23 +58,68 @@ type Center struct {
 	Y int `json:"Y"`
 }
 
+// LogFunc can be assigned by the caller (e.g., main.Log) to unify logging and printDebug filtering.
+var LogFunc func(level, msg string)
+var currentLogLevel = "info"
+
+var logLevels = map[string]int{
+	"error":   1,
+	"warning": 2,
+	"event":   3,
+	"notice":  4,
+	"info":    5,
+	"debug":   6,
+}
+
+func SetLogLevel(level string) {
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	if _, ok := logLevels[normalized]; ok {
+		currentLogLevel = normalized
+	}
+}
+
 func Log(level, msg string) {
-	switch level {
+	if LogFunc != nil {
+		LogFunc(level, msg)
+		return
+	}
+
+	threshold, ok := logLevels[currentLogLevel]
+	if !ok {
+		threshold = logLevels["error"]
+	}
+
+	msgPriority, exists := logLevels[strings.ToLower(level)]
+	if exists && msgPriority > threshold {
+		return
+	}
+
+	timestamp := time.Now().Format("15:04:05")
+	switch strings.ToLower(level) {
 	case "info":
-		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", timestamp, msg)
+	case "notice":
+		fmt.Printf("\x1b[35m%s [NOTICE] %s\x1b[0m\n", timestamp, msg)
+	case "event":
+		fmt.Printf("\x1b[34m%s [EVENT] %s\x1b[0m\n", timestamp, msg)
 	case "error":
-		fmt.Printf("\x1b[31m%s [ERROR] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[31m%s [ERROR] %s\x1b[0m\n", timestamp, msg)
 	case "warning":
-		fmt.Printf("\x1b[33m%s [WARNING] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[33m%s [WARNING] %s\x1b[0m\n", timestamp, msg)
 	case "debug":
-		fmt.Printf("\x1b[36m%s [DEBUG] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[36m%s [DEBUG] %s\x1b[0m\n", timestamp, msg)
 	default:
-		fmt.Printf("%s [UNKNOWN] %s\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("%s [UNKNOWN] %s\n", timestamp, msg)
 	}
 }
 
 func loadData(folder string) ([]FileData, error) {
-	var data []FileData
+	type timedFileData struct {
+		data      FileData
+		startTime time.Time
+	}
+
+	var items []timedFileData
 
 	err := filepath.Walk(folder, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -87,41 +131,34 @@ func loadData(folder string) ([]FileData, error) {
 			if err != nil {
 				return err
 			}
-			defer file.Close()
-
 			byteValue, err := io.ReadAll(file)
+			file.Close()
 			if err != nil {
 				return err
 			}
 
 			var fileData FileData
-
 			if err = json.Unmarshal(byteValue, &fileData); err != nil {
 				return fmt.Errorf("error parsing JSON from file %s: %w", path, err)
 			}
 
-			// Sort objects by FileData.MotionStart value
-			sort.Slice(data, func(i, j int) bool {
-				startI, err := time.Parse(time.RFC3339, data[i].MotionStart)
-				if err != nil {
-					log.Fatal(err)
-				}
-				startJ, err := time.Parse(time.RFC3339, data[j].MotionStart)
-				if err != nil {
-					log.Fatal(err)
-				}
-				return startI.After(startJ)
-			})
+			startTime, err := time.Parse(time.RFC3339, fileData.MotionStart)
+			if err != nil {
+				// Skip malformed/non-event JSON files gracefully instead of crashing the server with log.Fatal
+				Log("warning", fmt.Sprintf("Skipping %s with invalid MotionStart (%s): %v", path, fileData.MotionStart, err))
+				return nil
+			}
 
 			// Check if .mp4 version of the file exists and replace VideoFile with it
 			mp4FilePath := strings.TrimSuffix(fileData.VideoFile, filepath.Ext(fileData.VideoFile)) + ".mp4"
-			if _, err := os.Stat(folder + "/" + mp4FilePath); err == nil {
-				// If it exists, serve the .mp4 version instead
-				// Log("debug", fmt.Sprintf("Serving .mp4 file: %s", mp4FilePath))
-				fileData.VideoFile = mp4FilePath // Replace with .mp4 file path
+			if _, err := os.Stat(filepath.Join(folder, mp4FilePath)); err == nil {
+				fileData.VideoFile = mp4FilePath
 			}
 
-			data = append(data, fileData)
+			items = append(items, timedFileData{
+				data:      fileData,
+				startTime: startTime,
+			})
 		}
 		return nil
 	})
@@ -130,8 +167,19 @@ func loadData(folder string) ([]FileData, error) {
 		return nil, err
 	}
 
+	// Sort once after all files are loaded (newest first)
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].startTime.After(items[j].startTime)
+	})
+
+	data := make([]FileData, len(items))
+	for i, item := range items {
+		data[i] = item.data
+	}
+
 	return data, nil
 }
+
 
 func ParseDateRangePrompt(prompt string) (time.Time, time.Time, error) {
 	// Regular expression to match "from ... to ..." or "between ... and ..."
@@ -147,12 +195,19 @@ func ParseDateRangePrompt(prompt string) (time.Time, time.Time, error) {
         weekday := int(now.Weekday()) // Sunday = 0, Monday = 1, ... Saturday = 6
 
         // DYNAMIC INTERCEPTOR: Catches "last/past X days/weeks/months/years"
-        relativeRegex := regexp.MustCompile(`(?i)^(last|past)\s+(\d+)\s+(day|week|month|year)s?$`)
+        relativeRegex := regexp.MustCompile(`(?i)^(last|past)\s+(\d+)\s+(minute|hour|day|week|month|year)s?$`)
         if relMatches := relativeRegex.FindStringSubmatch(normalizedPrompt); relMatches != nil {
-            // Convert the matched digit string (e.g., "30") into a usable integer
             count := 0
             fmt.Sscanf(relMatches[2], "%d", &count)
             unit := relMatches[3]
+
+            // For sub-day units (minutes/hours), span exact rolling window up to right now
+            if unit == "minute" {
+                return now.Add(-time.Duration(count) * time.Minute), now, nil
+            }
+            if unit == "hour" {
+                return now.Add(-time.Duration(count) * time.Hour), now, nil
+            }
 
             var tStart time.Time
             // Default the end time to the absolute end of the current day
@@ -177,6 +232,7 @@ func ParseDateRangePrompt(prompt string) (time.Time, time.Time, error) {
             tStart = time.Date(tStart.Year(), tStart.Month(), tStart.Day(), 0, 0, 0, 0, now.Location())
             return tStart, tEnd, nil
         }
+
         
         switch normalizedPrompt {
         case "weekend":
@@ -777,44 +833,24 @@ func Serve(path string, addr string) error {
 		mediaPath = path
 	}
 
-	// Server images
-	http.HandleFunc("/images/", serveImages)
-
-	// Serve video files
-	http.HandleFunc("/rec/", func(w http.ResponseWriter, r *http.Request) {
-		rangeVideo(w, r)
-	})
-
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Open the file from the embedded filesystem
+		mux := http.NewServeMux()
+	mux.HandleFunc("/images/", serveImages)
+	mux.HandleFunc("/rec/", rangeVideo)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f, err := staticFiles.Open("static/index.html")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		defer f.Close()
-
-		// Write the contents of the file to the response
-		_, err = io.Copy(w, f)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		_, _ = io.Copy(w, f)
 	})
-
-	// Serve static files in static
-	http.Handle("/static/", http.FileServer(http.FS(staticFiles)))
-
-	// Serve API
-	http.HandleFunc("/api", promptHandler)
+	mux.Handle("/static/", http.FileServer(http.FS(staticFiles)))
+	mux.HandleFunc("/api", promptHandler)
 
 	Log("info", fmt.Sprintf("Serving files from %s at %s", mediaPath, addr))
 
-	err := http.ListenAndServe(addr, nil)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return http.ListenAndServe(addr, mux)
 }
 
 // func main() {

@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=johandh
 WorkingDirectory=/home/johandh/firescrew-main
-Environment="PULSE_SERVER=unix:/mnt/wslg/PulseServer"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 ExecStart=/home/johandh/firescrew-main/firescrew /home/johandh/firescrew-main/config.json
 Restart=always
 RestartSec=5

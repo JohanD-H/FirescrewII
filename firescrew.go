@@ -53,13 +53,27 @@ var Version string
 var gifSliceMutex sync.Mutex
 var gifSlice []image.RGBA
 
+/*
 //go:embed assets/*
+*/
+//go:embed assets/fonts/Changes.ttf
 var assetsFs embed.FS
 
 var everyNthFrame = 1         // Process every Nth frame, 1 = every frame
 var interenceAvgInterval = 10 // Frames to average inference time over
 
 var stream *mjpeg.Stream
+
+var logLevels = map[string]int{
+	"error":   1,
+	"warning": 2,
+	"event":   3,
+	"notice":  4,
+	"info":    5,
+	"debug":   6,
+}
+
+type LogLevel string
 
 type Prediction struct {
 	Object     int       `json:"object"`
@@ -75,7 +89,7 @@ type Prediction struct {
 
 type Config struct {
 	CameraName                    string            `json:"cameraName"`
-	PrintDebug                    bool              `json:"printDebug"`
+    PrintDebug                    LogLevel          `json:"printDebug"`
 	DeviceUrl                     string            `json:"deviceUrl"`
 	LoStreamParamBypass           StreamParams      `json:"loStreamParamBypass"`
 	HiResDeviceUrl                string            `json:"hiResDeviceUrl"`
@@ -89,8 +103,21 @@ type Config struct {
 	OutputStreamAddr              string            `json:"outputStreamAddr"`
 	Motion                        struct {
 		OnnxModel                 string   `json:"onnxModel"`
+        OnnxModelsDir             string   `json:"onnxModelsDir"`
+        OnnxLibDir                string   `json:"onnxLibDir"`
 		OnnxEnableCoreMl          bool     `json:"onnxEnableCoreMl"`
+        OnnxEnableCuda            bool     `json:"onnxEnableCuda"`
+        //OnnxCudaDeviceId          int      `json:"onnxCudaDeviceId"`
+        OnnxEnableDirectML        bool     `json:"onnxEnableDirectML"`
+        //OnnxDirectMLDeviceId      int      `json:"onnxDirectMLDeviceId"`
+        OnnxGPUDeviceID           int      `json:"onnxGPUDeviceID"`
 		EmbeddedObjectScript      string   `json:"EmbeddedObjectScript"`
+        //YoloModel                 string   `json:"yoloModel"`
+        //YoloScriptModel           string   `json:"yoloScriptModel"`
+        OnnxScriptModel           string   `json:"onnxScriptModel"`
+        //YoloEnableOpenVINO        bool     `json:"yoloEnableOpenVINO"`
+        OnnxEnableOpenVINO        bool     `json:"onnxEnableOpenVINO"`
+		PythonPath                string   `json:"pythonPath"`
 		ConfidenceMinThreshold    float64  `json:"confidenceMinThreshold"`
 		LookForClasses            []string `json:"lookForClasses"`
 		NetworkObjectDetectServer string   `json:"networkObjectDetectServer"`
@@ -101,6 +128,8 @@ type Config struct {
 		HiResPath     string `json:"hiResPath"`
 		RecodeTsToMp4 bool   `json:"recodeTsToMp4"`
 		OnlyRemuxMp4  bool   `json:"onlyRemuxMp4"`
+        EnableWebUI   bool   `json:"enableWebUI"`
+		WebUIAddr     string `json:"webUIAddr"`
 	} `json:"video"`
 	Events struct {
 		Mqtt struct {
@@ -245,6 +274,88 @@ type RecordMsg struct {
 	Filename string
 }
 
+func (l *LogLevel) UnmarshalJSON(data []byte) error {
+	// Check for legacy boolean values first
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		if b {
+			*l = "debug" // true maps to showing all logs
+		} else {
+			*l = "error" // false maps to default (errors only)
+		}
+		return nil
+	}
+
+	// Otherwise, unmarshal as a normal string
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("printDebug must be a log level string or boolean: %w", err)
+	}
+	*l = LogLevel(s)
+	return nil
+}
+
+func byteOffsetToLineCol(data []byte, offset int64) (int, int) {
+	if offset <= 0 {
+		return 1, 1
+	}
+	if offset > int64(len(data)) {
+		offset = int64(len(data))
+	}
+
+	line := 1
+	col := 1
+	for _, b := range data[:offset-1] {
+		if b == '\n' {
+			line++
+			col = 1
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
+
+// resolveAssetPath looks for a path on disk in the following order:
+// 1. Exact path as provided (absolute or relative to current working directory)
+// 2. Inside "./assets/" relative to current working directory
+// 3. Exact path relative to the firescrew binary's directory
+// 4. Inside "<binary_dir>/assets/"
+func resolveAssetPath(target string) (string, error) {
+	// 1. Direct path as given
+	if _, err := os.Stat(target); err == nil {
+		return target, nil
+	}
+
+	// 2. "./assets/<target>" in current working directory
+	cwdAsset := filepath.Join("assets", target)
+	if _, err := os.Stat(cwdAsset); err == nil {
+		return cwdAsset, nil
+	}
+
+	// Resolve the executable's directory (following symlinks if installed in /usr/local/bin)
+	if exePath, err := os.Executable(); err == nil {
+		if realExe, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = realExe
+		}
+		exeDir := filepath.Dir(exePath)
+
+		// 3. "<binary_dir>/<target>"
+		exeDirect := filepath.Join(exeDir, target)
+		if _, err := os.Stat(exeDirect); err == nil {
+			return exeDirect, nil
+		}
+
+		// 4. "<binary_dir>/assets/<target>"
+		exeAsset := filepath.Join(exeDir, "assets", target)
+		if _, err := os.Stat(exeAsset); err == nil {
+			return exeAsset, nil
+		}
+	}
+
+	return "", fmt.Errorf("file '%s' not found in working directory or binary directory", target)
+}
+
 func readConfig(path string) Config {
 	// Read the configuration file.
 	configFile, err := os.ReadFile(path)
@@ -257,9 +368,101 @@ func readConfig(path string) Config {
 	var config Config
 	err = json.Unmarshal(configFile, &config)
 	if err != nil {
-		Log("error", fmt.Sprintf("Error parsing config file: %v", err))
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+
+		switch {
+		case errors.As(err, &syntaxErr):
+			line, col := byteOffsetToLineCol(configFile, syntaxErr.Offset)
+			Log("error", fmt.Sprintf("Error parsing config file (%s) at line %d, column %d: %v", path, line, col, err))
+		case errors.As(err, &typeErr):
+			line, col := byteOffsetToLineCol(configFile, typeErr.Offset)
+			Log("error", fmt.Sprintf("Error parsing config file (%s) at line %d, column %d (field %q): %v", path, line, col, typeErr.Field, err))
+		default:
+			Log("error", fmt.Sprintf("Error parsing config file (%s): %v", path, err))
+		}
 		os.Exit(1)
 	}
+    
+	if config.Video.EnableWebUI && config.Video.WebUIAddr == "" {
+		config.Video.WebUIAddr = ":8080"
+	}
+
+	if config.Motion.OnnxModelsDir == "" {
+		config.Motion.OnnxModelsDir = "models"
+	}
+
+	if config.Motion.OnnxLibDir == "" {
+		config.Motion.OnnxLibDir = "lib"
+	}
+    
+    // Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
+	if config.Events.ScriptPath != "" {
+		ext := filepath.Ext(config.Events.ScriptPath)
+		base := strings.TrimSuffix(config.Events.ScriptPath, ext)
+
+		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.Events.ScriptPath = base + ".ps1"
+		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.Events.ScriptPath = base + ".sh"
+		}
+
+		// Verify the resolved script exists on disk at startup
+		if _, err := os.Stat(config.Events.ScriptPath); err != nil {
+			absPath, _ := filepath.Abs(config.Events.ScriptPath)
+			Log("warning", fmt.Sprintf("Events scriptPath '%s' (resolved: %s) does not exist: %v", config.Events.ScriptPath, absPath, err))
+		}
+	}
+    
+    // Normalize printDebug to lowercase and default to "error" if omitted/blank
+    normalized := strings.ToLower(strings.TrimSpace(string(config.PrintDebug)))
+    if normalized == "" {
+	   normalized = "error"
+    }
+    config.PrintDebug = LogLevel(normalized)
+
+    // Validate printDebug against known log levels
+    if _, valid := logLevels[string(config.PrintDebug)]; !valid {
+	   Log("error", fmt.Sprintf("Error parsing config file: invalid printDebug level '%s' (must be error, warning, event, notice, info, or debug)", config.PrintDebug))
+	   os.Exit(1)
+    }
+
+	if config.Motion.OnnxScriptModel == "" {
+		if strings.EqualFold(filepath.Base(config.Motion.EmbeddedObjectScript), "objectDetectServerCoral.py") {
+			config.Motion.OnnxScriptModel = "mobilenet_ssd_v2_coco_quant_postprocess_edgetpu.tflite"
+		} else {
+			config.Motion.OnnxScriptModel = "yolo26n.onnx"
+		}
+	}
+
+	// If OnnxScriptModel is a bare filename (no directory part), resolve it inside OnnxModelsDir
+	if config.Motion.OnnxModelsDir != "" && filepath.Dir(config.Motion.OnnxScriptModel) == "." {
+		config.Motion.OnnxScriptModel = filepath.Join(config.Motion.OnnxModelsDir, config.Motion.OnnxScriptModel)
+	}
+
+	if config.Motion.OnnxModel == "" {
+		if config.Motion.EmbeddedObjectScript == "" && config.Motion.NetworkObjectDetectServer == "" {
+			Log("error", "Error parsing config file: onnxModel, embeddedObjectScript, or networkObjectDetectServer must be set")
+			os.Exit(1)
+		}
+
+		if config.Motion.EmbeddedObjectScript != "" {
+			resolvedScript, err := resolveAssetPath(config.Motion.EmbeddedObjectScript)
+			if err != nil {
+				Log("error", fmt.Sprintf("Error parsing config file: %v", err))
+				os.Exit(1)
+			}
+			config.Motion.EmbeddedObjectScript = resolvedScript
+
+			if _, err := os.Stat(config.Motion.OnnxScriptModel); err != nil {
+				Log("error", fmt.Sprintf("Error parsing config file: script model not found at '%s': %v", config.Motion.OnnxScriptModel, err))
+				os.Exit(1)
+			}
+		}
+	}
+
+    // Sync globalConfig early
+    globalConfig.PrintDebug = config.PrintDebug
 
 	// Split the coordinates string into separate integers.
 	for i, ignoreAreaClass := range config.IgnoreAreasClasses {
@@ -297,6 +500,24 @@ func readConfig(path string) Config {
 	}
 
 	// The below of needs to test if onnxModel is blank AND embeddedObjectScript is blank, then error (and possibly enforce script name)!
+    if config.Motion.OnnxModel == "" {
+		if config.Motion.EmbeddedObjectScript == "" {
+			Log("error", "Error parsing config file: either onnxModel or embeddedObjectScript must be set")
+			os.Exit(1)
+		}
+
+		resolvedScript, err := resolveAssetPath(config.Motion.EmbeddedObjectScript)
+		if err != nil {
+			Log("error", fmt.Sprintf("Error parsing config file: %v", err))
+			os.Exit(1)
+		}
+		config.Motion.EmbeddedObjectScript = resolvedScript
+
+		if config.Motion.OnnxScriptModel == "" {
+			config.Motion.OnnxScriptModel = "yolo26n.onnx"
+		}
+	}
+    /*
 	if config.Motion.OnnxModel == "" {
 		if config.Motion.EmbeddedObjectScript == "" {
 			Log("error", fmt.Sprintf("Error parsing config file: %v", errors.New("embeddedObjectScript must be set")))
@@ -309,10 +530,25 @@ func readConfig(path string) Config {
 		//    os.Exit(1)
 		//}
 	}
+    */
 
+	// Print helper to show configuration properties nicer.
+    	withDetail := func(val any, detail string) string {
+		active := false
+		switch v := val.(type) {
+		case bool:
+			active = v
+		case string:
+			active = v != ""
+		}
+		if active && detail != "" {
+			return fmt.Sprintf("%v (%s)", val, detail)
+		}
+		return fmt.Sprintf("%v", val)
+	}
 	// Print the configuration properties.
 	Log("info", "******************** CONFIG ********************")
-	Log("info", fmt.Sprintf("Print Debug: %t", config.PrintDebug))
+	Log("info", fmt.Sprintf("Print Debug: %s", config.PrintDebug))
 	Log("info", fmt.Sprintf("Device URL: %s", config.DeviceUrl))
 	Log("info", fmt.Sprintf("Lo-Res Param Bypass: Res: %dx%d FPS: %.2f", config.LoStreamParamBypass.Width, config.LoStreamParamBypass.Height, config.LoStreamParamBypass.FPS))
 	Log("info", fmt.Sprintf("Hi-Res Param Bypass: Res: %dx%d FPS: %.2f", config.HiStreamParamBypass.Width, config.HiStreamParamBypass.Height, config.HiStreamParamBypass.FPS))
@@ -320,9 +556,19 @@ func readConfig(path string) Config {
 	Log("info", fmt.Sprintf("Video HiResPath: %s", config.Video.HiResPath))
 	Log("info", fmt.Sprintf("Video RecodeTsToMp4: %t", config.Video.RecodeTsToMp4))
 	Log("info", fmt.Sprintf("Video OnlyRemuxMp4: %t", config.Video.OnlyRemuxMp4))
-	Log("info", fmt.Sprintf("Motion OnnxModel: %s", config.Motion.OnnxModel))
+    Log("info", fmt.Sprintf("Video EnableWebUI: %s", withDetail(config.Video.EnableWebUI, fmt.Sprintf("Address: %s", config.Video.WebUIAddr))))
+	Log("info", fmt.Sprintf("Motion OnnxModel: %s", withDetail(config.Motion.OnnxModel, fmt.Sprintf("Directory: %s", config.Motion.OnnxModelsDir))))
+	Log("info", fmt.Sprintf("Motion OnnxLibDir: %s", config.Motion.OnnxLibDir))
 	Log("info", fmt.Sprintf("Motion OnnxEnableCoreMl: %t", config.Motion.OnnxEnableCoreMl))
-	Log("info", fmt.Sprintf("Motion Embedded Object Script: %s", config.Motion.EmbeddedObjectScript))
+	Log("info", fmt.Sprintf("Motion OnnxEnableCuda: %s", withDetail(config.Motion.OnnxEnableCuda, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
+	Log("info", fmt.Sprintf("Motion OnnxEnableDirectML: %s", withDetail(config.Motion.OnnxEnableDirectML, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
+	Log("info", fmt.Sprintf("Motion OnnxEnableOpenVINO: %s", withDetail(config.Motion.OnnxEnableOpenVINO, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
+	if config.Motion.OnnxModel == "" {
+		Log("info", fmt.Sprintf("Motion OnnxScriptModel: %s", withDetail(config.Motion.OnnxScriptModel, fmt.Sprintf("Script: %s", config.Motion.EmbeddedObjectScript))))
+		if config.Motion.PythonPath != "" {
+			Log("info", fmt.Sprintf("Motion PythonPath: %s", config.Motion.PythonPath))
+		}
+	}
 	Log("info", fmt.Sprintf("Motion Object Min Threshold: %f", config.Motion.ConfidenceMinThreshold))
 	Log("info", fmt.Sprintf("Motion LookForClasses: %v", config.Motion.LookForClasses))
 	Log("info", fmt.Sprintf("Motion Network Object Detect Server: %s", config.Motion.NetworkObjectDetectServer))
@@ -405,6 +651,8 @@ func eventHandler(eventType string, eventData Event) {
 
 		if runtime.GOOS == "windows" {
 			cmd = exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", globalConfig.Events.ScriptPath)
+		} else if strings.EqualFold(filepath.Ext(globalConfig.Events.ScriptPath), ".sh") {
+			cmd = exec.Command("/bin/bash", globalConfig.Events.ScriptPath)
 		} else {
 			cmd = exec.Command(globalConfig.Events.ScriptPath)
 		}
@@ -454,23 +702,36 @@ func eventHandler(eventType string, eventData Event) {
 }
 
 func Log(level, msg string) {
-	switch level {
+	// Default threshold to "error" (1) if empty or unrecognized
+	threshold, ok := logLevels[strings.ToLower(string(globalConfig.PrintDebug))]
+	if !ok {
+		threshold = logLevels["error"]
+	}
+
+    //fmt.Printf("[DEBUG] Log level %s\n", level)
+
+	// Look up the incoming message's priority (unknown levels default to 0 so they always print)
+	msgPriority, exists := logLevels[strings.ToLower(level)]
+	if exists && msgPriority > threshold {
+		return
+	}
+
+	timestamp := time.Now().Format("15:04:05")
+	switch strings.ToLower(level) {
 	case "info":
-		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", timestamp, msg)
 	case "notice":
-		fmt.Printf("\x1b[35m%s [NOTICE] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[35m%s [NOTICE] %s\x1b[0m\n", timestamp, msg)
 	case "event":
-		fmt.Printf("\x1b[34m%s [EVENT] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[34m%s [EVENT] %s\x1b[0m\n", timestamp, msg)
 	case "error":
-		fmt.Printf("\x1b[31m%s [ERROR] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[31m%s [ERROR] %s\x1b[0m\n", timestamp, msg)
 	case "warning":
-		fmt.Printf("\x1b[33m%s [WARNING] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("\x1b[33m%s [WARNING] %s\x1b[0m\n", timestamp, msg)
 	case "debug":
-		if globalConfig.PrintDebug {
-			fmt.Printf("\x1b[36m%s [DEBUG] %s\x1b[0m\n", time.Now().Format("15:04:05"), msg)
-		}
+		fmt.Printf("\x1b[36m%s [DEBUG] %s\x1b[0m\n", timestamp, msg)
 	default:
-		fmt.Printf("%s [UNKNOWN] %s\n", time.Now().Format("15:04:05"), msg)
+		fmt.Printf("%s [UNKNOWN] %s\n", timestamp, msg)
 	}
 }
 
@@ -600,6 +861,8 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 	}
 
 	cmdArgs = append(cmdArgs,
+        "-nostats",
+		"-loglevel", "warning",
 		"-analyzeduration", "1000000",
 		"-probesize", "1000000",
 		"-vf", `select=not(mod(n\,2))`,
@@ -614,7 +877,7 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 	cmdArgs = append(cmdArgs,
 		"-analyzeduration", "1000000",
 		"-probesize", "1000000",
-		"-vf", `select=not(mod(n\,2))`,
+		"-vf", `select=not(mod(n\,5))`,
 		"-fps_mode", "vfr",
 		"-c:v", "png",
 		"-f", "image2pipe",
@@ -886,11 +1149,22 @@ func handleCLIFlags() bool {
 		printHelp()
 		return true
 
-	case "-s", "--serve", "s":
+		case "-s", "--serve", "s":
 		if len(os.Args) < 4 {
 			fmt.Fprintf(os.Stderr, "Not enough arguments provided\n")
-			fmt.Fprintf(os.Stderr, "Usage: firescrew -s [path] [addr]\n")
+			fmt.Fprintf(os.Stderr, "Usage: firescrew -s [path] [addr] [optional: configfile]\n")
 			return true
+		}
+
+		if len(os.Args) >= 5 {
+			if data, err := os.ReadFile(os.Args[4]); err == nil {
+				var partial struct {
+					PrintDebug LogLevel `json:"printDebug"`
+				}
+				if json.Unmarshal(data, &partial) == nil && partial.PrintDebug != "" {
+					firescrewServe.SetLogLevel(string(partial.PrintDebug))
+				}
+			}
 		}
 
 		if err := firescrewServe.Serve(os.Args[2], os.Args[3]); err != nil {
@@ -982,13 +1256,19 @@ func initStreamParams() {
 	Log("info", "*****************************************************")
 }
 
-func initObjectDetector(assetsPath string) func() {
+func initObjectDetector() func() {
 	if globalConfig.Motion.OnnxModel != "" {
 		var err error
 		runtimeConfig.ObjectPredictClient, err = ob.Init(ob.Config{
-			Model:        globalConfig.Motion.OnnxModel,
-			EnableCoreMl: globalConfig.Motion.OnnxEnableCoreMl,
-		})
+		   Model:           globalConfig.Motion.OnnxModel,
+		   ModelsDir:       globalConfig.Motion.OnnxModelsDir,
+		   LibDir:          globalConfig.Motion.OnnxLibDir,
+		   EnableCoreMl:    globalConfig.Motion.OnnxEnableCoreMl,
+		   EnableCuda:      globalConfig.Motion.OnnxEnableCuda,
+		   EnableDirectML:  globalConfig.Motion.OnnxEnableDirectML,
+		   EnableOpenVINO:  globalConfig.Motion.OnnxEnableOpenVINO,
+		   OnnxGPUDeviceID: globalConfig.Motion.OnnxGPUDeviceID,
+	    })
 		if err != nil {
 			fmt.Println("[firescrew] Cannot init model:", err)
 			os.Exit(1)
@@ -998,17 +1278,22 @@ func initObjectDetector(assetsPath string) func() {
 		}
 	}
 
-	if globalConfig.Motion.NetworkObjectDetectServer == "" {
+		if globalConfig.Motion.NetworkObjectDetectServer == "" {
 		globalConfig.Motion.NetworkObjectDetectServer = "127.0.0.1:8555"
-		go startObjectDetector(filepath.Join(assetsPath, globalConfig.Motion.EmbeddedObjectScript))
+	} else if strings.HasPrefix(globalConfig.Motion.NetworkObjectDetectServer, ":") {
+		globalConfig.Motion.NetworkObjectDetectServer = "127.0.0.1" + globalConfig.Motion.NetworkObjectDetectServer
+	}
 
-		Log("info", "Waiting for object detector to come up")
+	if globalConfig.Motion.EmbeddedObjectScript != "" {
+		go startObjectDetector(globalConfig.Motion.EmbeddedObjectScript)
+
+		Log("info", fmt.Sprintf("Waiting for object detector to come up on %s", globalConfig.Motion.NetworkObjectDetectServer))
 		if !runtimeConfig.modelReady {
 			for {
 				conn, err := net.DialTimeout("tcp", globalConfig.Motion.NetworkObjectDetectServer, 1*time.Second)
 				if err != nil {
 					Log("warning", fmt.Sprintf("Waiting for object detector to start: %v", err))
-					time.Sleep(1 * time.Second)
+					time.Sleep(2 * time.Second)
 				} else {
 					conn.Close()
 					break
@@ -1016,7 +1301,7 @@ func initObjectDetector(assetsPath string) func() {
 			}
 		}
 	} else {
-		Log("info", fmt.Sprintf("Checking connection to: %s", globalConfig.Motion.NetworkObjectDetectServer))
+		Log("info", fmt.Sprintf("Checking connection to remote detector: %s", globalConfig.Motion.NetworkObjectDetectServer))
 		for {
 			conn, err := net.DialTimeout("tcp", globalConfig.Motion.NetworkObjectDetectServer, 1*time.Second)
 			if err != nil {
@@ -1098,17 +1383,32 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 				Log("error", fmt.Sprintf("Cannot predict: %v", err))
 				return
 			}
+            
+            //imgW := float32(resizedImage.Bounds().Dx())
+			//imgH := float32(resizedImage.Bounds().Dy())
 
 			took := time.Since(timer).Milliseconds()
 			for _, object := range objects {
+
+				x1, y1, x2, y2 := object.X1, object.Y1, object.X2, object.Y2
+                /*
+				// Scale normalized [0..1] coordinates to resizedImage pixel dimensions
+				if x2 <= 1.0 && y2 <= 1.0 {
+					x1 *= imgW
+					x2 *= imgW
+					y1 *= imgH
+					y2 *= imgH
+				}
+                */
+
 				predict = append(predict, Prediction{
 					Object:     object.ClassID,
 					ClassName:  object.ClassName,
-					Box:        []float32{object.X1, object.Y1, object.X2, object.Y2},
-					Top:        int(object.Y1),
-					Bottom:     int(object.Y2),
-					Left:       int(object.X1),
-					Right:      int(object.X2),
+					Box:        []float32{x1, y1, x2, y2},
+					Top:        int(math.Round(float64(y1))),
+					Bottom:     int(math.Round(float64(y2))),
+					Left:       int(math.Round(float64(x1))),
+					Right:      int(math.Round(float64(x2))),
 					Confidence: object.Confidence,
 					Took:       float64(took),
 				})
@@ -1118,7 +1418,7 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 
 		calcInferenceStats(predict)
 
-		if globalConfig.PrintDebug && len(predict) > 0 && !runtimeConfig.ActiveEventDispatched {
+		if globalConfig.PrintDebug == "debug" && len(predict) > 0 && !runtimeConfig.ActiveEventDispatched {
 			go eventHandler("objects_predicted", Event{
 				Type:             "objects_predicted",
 				EventID:          runtimeConfig.MotionVideo.ID,
@@ -1165,6 +1465,36 @@ func processFrame(msg FrameMsg, imgLast *image.RGBA, ptime *prettyTimer.TimingSt
 	return imgLast
 }
 
+func validateIgnoreAreas() bool {
+	maxW := runtimeConfig.LoResStreamParams.Width
+	maxH := runtimeConfig.LoResStreamParams.Height
+	valid := true
+
+	for _, area := range globalConfig.IgnoreAreasClasses {
+        // Allow 0,0,0,0 as an unconfigured/disabled placeholder box
+		if area.Left == 0 && area.Top == 0 && area.Right == 0 && area.Bottom == 0 {
+			continue
+		}
+        
+		if area.Left < 0 || area.Top < 0 || area.Right > maxW || area.Bottom > maxH {
+			Log("error", fmt.Sprintf(
+				"IgnoreArea '%s' (%s) exceeds Lo-Res stream bounds (%dx%d)",
+				area.Name, area.Coordinates, maxW, maxH,
+			))
+			valid = false
+		}
+		if area.Left >= area.Right || area.Top >= area.Bottom {
+			Log("error", fmt.Sprintf(
+				"IgnoreArea '%s' (%s) has invalid/inverted dimensions (requires Top < Bottom and Left < Right)",
+				area.Name, area.Coordinates,
+			))
+			valid = false
+		}
+	}
+
+	return valid
+}
+
 func main() {
 	ptime := prettyTimer.NewTimingStats()
 
@@ -1180,11 +1510,15 @@ func main() {
 	}
 
 	initStreamParams()
+    
+    if !validateIgnoreAreas() {
+		os.Exit(1)
+	}
 
 	runtimeConfig.MotionMutex = &sync.Mutex{}
-	assetsPath := copyAssetsToTemp()
+	//assetsPath := copyAssetsToTemp()
 
-	if cleanupDetector := initObjectDetector(assetsPath); cleanupDetector != nil {
+	if cleanupDetector := initObjectDetector(); cleanupDetector != nil {
 		defer cleanupDetector()
 	}
 
@@ -1192,6 +1526,15 @@ func main() {
 	if globalConfig.EnableOutputStream {
 		Log("debug", "Start Webcam Stream.....")
 		go startWebcamStream(stream)
+	}
+
+	if globalConfig.Video.EnableWebUI {
+		firescrewServe.LogFunc = Log
+		go func() {
+			if err := firescrewServe.Serve(globalConfig.Video.HiResPath, globalConfig.Video.WebUIAddr); err != nil {
+				Log("error", fmt.Sprintf("WebUI server error: %v", err))
+			}
+		}()
 	}
 
 	frameChannel := make(chan FrameMsg)
@@ -1272,19 +1615,6 @@ func drawPredictionBox(target *image.RGBA, rect image.Rectangle, className strin
 	ob.AddLabelWithTTF(target, label, pt, orange, 12.0)
 }
 
-/*
-func drawPredictionBox(target *image.RGBA, rect image.Rectangle, className string, confidence float32) {
-	orange := color.RGBA{255, 165, 0, 255}
-	ob.DrawRectangle(target, rect, orange, 2)
-
-	pt := image.Pt(rect.Min.X, rect.Min.Y-5)
-	if rect.Min.Y-5 < 0 {
-		pt = image.Pt(rect.Min.X, rect.Min.Y+20)
-	}
-	ob.AddLabelWithTTF(target, fmt.Sprintf("%s %.2f", className, confidence), pt, orange, 12.0)
-}
-*/
-
 func performDetectionOnObject(originalFrame *image.RGBA, frame *image.RGBA, prediction []Prediction) {
 	now := time.Now()
 
@@ -1328,25 +1658,6 @@ predictionLoop:
 			Confidence: predict.Confidence,
 		}
 
-		if findObjectPosition(object) {
-			continue
-		}
-
-		// Scale ignoreAreaClass from Hi-Res stream dimensions to baseFrame (Lo-Res) dimensions
-		hiResW := float64(runtimeConfig.HiResStreamParams.Width)
-		hiResH := float64(runtimeConfig.HiResStreamParams.Height)
-		if hiResW <= 0 {
-			hiResW = 2592.0
-		}
-		if hiResH <= 0 {
-			hiResH = 1944.0
-		}
-
-		loResW := float64(baseFrame.Bounds().Dx())
-		loResH := float64(baseFrame.Bounds().Dy())
-		scaleX := loResW / hiResW
-		scaleY := loResH / hiResH
-
 		// Check if this object is within any ignored areas
 		for _, ignoreAreaClass := range globalConfig.IgnoreAreasClasses {
 			// Treat an empty Class list as matching all classes
@@ -1361,15 +1672,14 @@ predictionLoop:
 				continue
 			}
 
-			scaledLeft := int(float64(ignoreAreaClass.Left) * scaleX)
-			scaledRight := int(float64(ignoreAreaClass.Right) * scaleX)
-			scaledTop := int(float64(ignoreAreaClass.Top) * scaleY)
-			scaledBottom := int(float64(ignoreAreaClass.Bottom) * scaleY)
-
-			if object.Center.X > scaledLeft && object.Center.X < scaledRight &&
-				object.Center.Y > scaledTop && object.Center.Y < scaledBottom {
+            if object.Center.X >= ignoreAreaClass.Left && object.Center.X <= ignoreAreaClass.Right &&
+				object.Center.Y >= ignoreAreaClass.Top && object.Center.Y <= ignoreAreaClass.Bottom {
 				continue predictionLoop
 			}
+		}
+        
+		if findObjectPosition(object) {
+			continue
 		}
 
 		Log("info", fmt.Sprintf("TRIGGERED NEW OBJECT @ COORD: %d AREA: %f [%s|%f]", object.Center, object.Area, object.Class, object.Confidence))
@@ -1453,36 +1763,66 @@ predictionLoop:
 	}
 }
 
+func isSameObjectCategory(classA, classB string) bool {
+	if classA == classB {
+		return true
+	}
+
+	vehicles := map[string]bool{
+		"car":        true,
+		"truck":      true,
+		"bus":        true,
+	}
+
+	return vehicles[classA] && vehicles[classB]
+}
 
 // Function that goes over lastPositions and checks if any of them are within of a threshold of the current center
 func findObjectPosition(object TrackedObject) bool {
-	// Check if this object has been seen before
-	for i := 0; i < len(lastPositions); i++ {
-		distance := math.Sqrt(float64((object.Center.X-lastPositions[i].Center.X)*(object.Center.X-lastPositions[i].Center.X) + (object.Center.Y-lastPositions[i].Center.Y)*(object.Center.Y-lastPositions[i].Center.Y)))
-
-		if distance < globalConfig.ObjectCenterMovementThreshold {
-			// Compare area as well to see if its +- within the threshold
-			areaDiff := math.Abs(object.Area - lastPositions[i].Area)
-
-			if areaDiff < globalConfig.ObjectAreaThreshold {
-				// Match found: overwrite old object with updated one and exit immediately
-				lastPositions[i] = object
-				return true
-			}
-		}
+	// Keep stationary objects remembered well beyond EventGap (e.g., 10 minutes of total absence)
+	staleTimeout := 10 * time.Minute
+	if gapTimeout := time.Duration(globalConfig.Motion.EventGap*10) * time.Second; gapTimeout > staleTimeout {
+		staleTimeout = gapTimeout
 	}
 
-	// ?? FIX: Loop backwards from end to start for safe element deletion.
-	// This ensures slice index shifting doesn't cause elements to be skipped!
+	// 1. Purge objects that haven't been seen at all within staleTimeout
 	for i := len(lastPositions) - 1; i >= 0; i-- {
-		// Check if last update is more than 30 seconds ago
-		if time.Since(lastPositions[i].LastMoved) > 30*time.Second {
-			// Delete this expired tracker object safely
+		if time.Since(lastPositions[i].LastMoved) > staleTimeout {
 			lastPositions = append(lastPositions[:i], lastPositions[i+1:]...)
 		}
 	}
 
-	// This is a new object, add it to our active cache registry
+	// 2. Check if this same class of object is already tracked at this location
+	for i := 0; i < len(lastPositions); i++ {
+        // Let's try this
+        if !isSameObjectCategory(lastPositions[i].Class, object.Class) {
+			continue
+		}
+        /* In stead of this
+		if lastPositions[i].Class != object.Class {
+			continue
+		}
+        */
+        
+		dx := float64(object.Center.X - lastPositions[i].Center.X)
+		dy := float64(object.Center.Y - lastPositions[i].Center.Y)
+		distance := math.Sqrt(dx*dx + dy*dy)
+
+		if distance < globalConfig.ObjectCenterMovementThreshold {
+			areaDiff := math.Abs(object.Area - lastPositions[i].Area)
+			// Refresh timestamp so a stationary vehicle stays suppressed as long as it remains parked
+			lastPositions[i].LastMoved = object.LastMoved
+
+			if areaDiff < globalConfig.ObjectAreaThreshold {
+				return true
+			}
+			// Same object whose box jittered slightly: update its area without adding a duplicate entry
+			lastPositions[i].Area = object.Area
+			return true
+		}
+	}
+
+	// 3. Genuinely new object (or moved > 25px): add to cache and trigger alert
 	lastPositions = append(lastPositions, object)
 	return false
 }
@@ -1490,20 +1830,17 @@ func findObjectPosition(object TrackedObject) bool {
 func streamImage(img *image.RGBA, stream *mjpeg.Stream) {
 	// Draw ignore areas from IgnoreAreasClasses
 	if globalConfig.StreamDrawIgnoredAreas {
-		bounds := img.Bounds()
-		currentWidth := bounds.Max.X
-		currentHeight := bounds.Max.Y
-
-		// Calculate the proportional scale ratio between the HiRes stream frame size and LoRes stream frame size
-		scaleX := float64(currentWidth) / float64(runtimeConfig.HiResStreamParams.Width)
-		scaleY := float64(currentHeight) / float64(runtimeConfig.HiResStreamParams.Height)
-
+        
 		for _, ignoreAreaClass := range globalConfig.IgnoreAreasClasses {
-			// Proportional scaling allows HiRes coordinates to fit perfectly into a LoRes frame
-			scaledLeft := int(float64(ignoreAreaClass.Left) * scaleX)
-			scaledTop := int(float64(ignoreAreaClass.Top) * scaleY)
-			scaledRight := int(float64(ignoreAreaClass.Right) * scaleX)
-			scaledBottom := int(float64(ignoreAreaClass.Bottom) * scaleY)
+
+            if ignoreAreaClass.Left == 0 && ignoreAreaClass.Top == 0 && ignoreAreaClass.Right == 0 && ignoreAreaClass.Bottom == 0 {
+			    continue
+		    }
+            // Use Lo-Res config coordinates directly
+			scaledLeft := ignoreAreaClass.Left
+			scaledTop := ignoreAreaClass.Top
+			scaledRight := ignoreAreaClass.Right
+			scaledBottom := ignoreAreaClass.Bottom
 
 			rect := image.Rect(scaledLeft, scaledTop, scaledRight, scaledBottom)
 			ob.DrawRectangle(img, rect, color.RGBA{255, 0, 0, 255}, 2)
@@ -1713,41 +2050,51 @@ func objectPredict(imgRaw image.Image) ([]Prediction, error) {
 }
 
 func startObjectDetector(scriptPath string) {
-	basePath := filepath.Dir(scriptPath)
 	restartCount := 0
 	pidFileName := filepath.Base(scriptPath) + ".pid"
-	// pidFilePath := filepath.Join("/tmp", pidFileName)
 	pidFilePath := filepath.Join(os.TempDir(), pidFileName)
 
-	// Read the first line of the script to get the shebang
-	file, err := os.Open(scriptPath)
-	if err != nil {
-		Log("error", fmt.Sprintf("Error opening script: %v", err))
-		return
-	}
-	reader := bufio.NewReader(file)
-	shebang, err := reader.ReadString('\n')
-	file.Close()
-	if err != nil {
-		Log("error", fmt.Sprintf("Error reading shebang: %v", err))
-		return
-	}
+	// Determine Python interpreter cross-platform
+	var interpreterArgs []string
+	if globalConfig.Motion.PythonPath != "" {
+		pyBin := filepath.Clean(globalConfig.Motion.PythonPath)
+		if info, err := os.Stat(pyBin); err == nil && info.IsDir() {
+			if runtime.GOOS == "windows" {
+				pyBin = filepath.Join(pyBin, "python.exe")
+			} else {
+				pyBin = filepath.Join(pyBin, "python3")
+			}
+		}
+		interpreterArgs = []string{pyBin}
+	} else if runtime.GOOS == "windows" {
+		// On Windows, ignore Unix #!/usr/bin/env shebangs and use python from PATH
+		interpreterArgs = []string{"python"}
+	} else {
+		file, err := os.Open(scriptPath)
+		if err != nil {
+			Log("error", fmt.Sprintf("Error opening script: %v", err))
+			return
+		}
+		reader := bufio.NewReader(file)
+		shebang, err := reader.ReadString('\n')
+		file.Close()
+		if err != nil {
+			Log("error", fmt.Sprintf("Error reading shebang: %v", err))
+			return
+		}
 
-	// Extract the interpreter from the shebang
-	shebang = strings.TrimSpace(strings.TrimPrefix(shebang, "#!"))
-	interpreterArgs := strings.Split(shebang, " ")
-	if len(interpreterArgs) < 2 {
-		interpreterArgs = []string{"python3"} // Default interpreter if shebang is not found or incorrect
+		shebang = strings.TrimSpace(strings.TrimPrefix(shebang, "#!"))
+		interpreterArgs = strings.Fields(shebang)
+		if len(interpreterArgs) == 0 {
+			interpreterArgs = []string{"python3"}
+		}
 	}
 
 	// Try to read existing PID file
-	pidData, err := os.ReadFile(pidFilePath)
-	if err == nil {
-		pid, err := strconv.Atoi(string(pidData))
-		if err == nil {
-			process, err := os.FindProcess(pid)
-			if err == nil {
-				process.Kill() // Try to kill the existing process
+	if pidData, err := os.ReadFile(pidFilePath); err == nil {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(pidData))); err == nil {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
 			}
 		}
 	}
@@ -1758,35 +2105,82 @@ func startObjectDetector(scriptPath string) {
 			os.Exit(1)
 		}
 
-		cmd := exec.Command(interpreterArgs[0], append(interpreterArgs[1:], "-u", scriptPath)...)
-		cmd.Dir = basePath
+		// Determine device backend and GPU ID from Motion config
+		deviceBackend := "cpu"
+		deviceID := 0
+
+		deviceID = globalConfig.Motion.OnnxGPUDeviceID
+		if globalConfig.Motion.OnnxEnableCuda {
+			deviceBackend = "cuda"
+		} else if globalConfig.Motion.OnnxEnableDirectML && runtime.GOOS == "windows" {
+			deviceBackend = "dml"
+		} else if globalConfig.Motion.OnnxEnableOpenVINO {
+			deviceBackend = "openvino"
+		} else if globalConfig.Motion.OnnxEnableCoreMl && runtime.GOOS == "darwin" {
+			deviceBackend = "mps"
+		}
+
+				listenHost, listenPort, err := net.SplitHostPort(globalConfig.Motion.NetworkObjectDetectServer)
+		if err != nil || listenPort == "" {
+			listenHost = "0.0.0.0"
+			listenPort = "8555"
+		}
+		if listenHost == "" {
+			listenHost = "0.0.0.0"
+		}
+
+		// Build Python arguments cleanly
+		cmdArgs := append([]string{}, interpreterArgs[1:]...)
+		cmdArgs = append(cmdArgs, "-u", scriptPath)
+		if globalConfig.Motion.OnnxScriptModel != "" {
+			cmdArgs = append(cmdArgs, "--model", globalConfig.Motion.OnnxScriptModel)
+		}
+		cmdArgs = append(cmdArgs,
+			"--host", listenHost,
+			"--port", listenPort,
+			"--device", deviceBackend,
+			"--device-id", strconv.Itoa(deviceID),
+			"--log-level", string(globalConfig.PrintDebug),
+		)
+
+		Log("info", fmt.Sprintf("Launching Python detector: %s %s", interpreterArgs[0], strings.Join(cmdArgs, " ")))
+		cmd := exec.Command(interpreterArgs[0], cmdArgs...)
 
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			Log("error", fmt.Sprintf("Error creating StdoutPipe for Cmd: %v", err))
+			restartCount++
+			time.Sleep(2 * time.Second)
 			continue
 		}
 
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-
-		Log("info", "Starting embedded python object server")
-		err = cmd.Start()
-
+		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			Log("error", fmt.Sprintf("Error starting Cmd: %v", err))
+			Log("error", fmt.Sprintf("Error creating StderrPipe for Cmd: %v", err))
+			restartCount++
+			time.Sleep(2 * time.Second)
+			continue
+		}
+
+		err = cmd.Start()
+		if err != nil {
+			Log("error", fmt.Sprintf("Error starting Cmd (%s): %v", interpreterArgs[0], err))
+			restartCount++
+			time.Sleep(2 * time.Second)
 			continue
 		}
 
 		// Write PID to file
-		err = os.WriteFile(pidFilePath, []byte(strconv.Itoa(cmd.Process.Pid)), 0644)
-		if err != nil {
+		if err := os.WriteFile(pidFilePath, []byte(strconv.Itoa(cmd.Process.Pid)), 0644); err != nil {
 			Log("error", fmt.Sprintf("Error writing PID to file: %v", err))
-			cmd.Process.Kill()
+			_ = cmd.Process.Kill()
+			restartCount++
+			time.Sleep(2 * time.Second)
 			continue
 		}
 
-		go readOutput(stdout)
+		go readOutput(stdout, "info")
+		go readOutput(stderr, "error")
 
 		// Create a channel to catch signals to the process
 		c := make(chan os.Signal, 1)
@@ -1794,44 +2188,45 @@ func startObjectDetector(scriptPath string) {
 		go func() {
 			<-c
 			if cmd.Process != nil {
-				cmd.Process.Kill()
+				_ = cmd.Process.Kill()
 			}
-			os.Remove(pidFilePath) // Remove PID file
+			_ = os.Remove(pidFilePath)
 			os.Exit(1)
 		}()
 
-		runtimeConfig.modelReady = true // Allow objectPredict to start sending images
+		runtimeConfig.modelReady = true
 
 		err = cmd.Wait()
 		if err != nil {
-			Log("error", fmt.Sprintf("Embedded python script failed: %s", stderr.String()))
+			Log("error", fmt.Sprintf("Embedded python script exited with error: %v", err))
 		} else {
 			Log("info", "Embedded python script exited, restarting...")
 		}
 
-		os.Remove(pidFilePath) // Remove PID file
-
+		_ = os.Remove(pidFilePath)
 		time.Sleep(2 * time.Second)
 		restartCount++
 	}
 }
 
 // Helped function for startObjectDetector
-func readOutput(r io.ReadCloser) {
+func readOutput(r io.ReadCloser, level string) {
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
-		// Strip newlines
-		out := strings.TrimSuffix(scanner.Text(), "\n")
-
-		// Strip empty lines
+		out := strings.TrimSpace(scanner.Text())
 		if out == "" {
 			continue
 		}
 
-		Log("debug", fmt.Sprintf("PYTHON_MODEL_STDOUT: %s", out))
+		if level == "error" {
+			Log("error", fmt.Sprintf("PYTHON_STDERR: %s", out))
+		} else {
+			Log("info", fmt.Sprintf("PYTHON_STDOUT: %s", out))
+		}
 	}
 }
 
+/*
 // Function that copies assetsFs to the OS temp directory in a random folder and returns path
 func copyAssetsToTemp() string {
 	// Create a random folder inside the native OS temp directory
@@ -1886,12 +2281,18 @@ func copyAssetsToTemp() string {
 
 	return tempDir
 }
+*/
 
 // This function prints out embedded template.json file
 func printTemplateFile() {
-	fileBytes, err := assetsFs.ReadFile("assets/template.json")
+	templatePath, err := resolveAssetPath("template.json")
 	if err != nil {
-		log.Fatalf("Failed to read template file: %v", err)
+		log.Fatalf("Failed to locate template.json: %v", err)
+	}
+
+	fileBytes, err := os.ReadFile(templatePath)
+	if err != nil {
+		log.Fatalf("Failed to read template file (%s): %v", templatePath, err)
 	}
 
 	fmt.Println(string(fileBytes))

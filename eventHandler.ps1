@@ -245,7 +245,13 @@ try {
             }
         }
         "inferencing_avg" {
+        <#        
+            JSON: {"type":"inferencing_avg","timestamp":"2026-11-13T16:26:24.136549805-05:00",
+                    "inference_avg":134.7,"inference_min":118,
+                    "inference_max":156,"ceiling":1000}
+        #>
             if ($doDebug) { Write-Output "[SCRIPT DEBUG] PowerShell Stats Tracker: Model running stable" }
+            if ($doDebug) { Write-Output "[SCRIPT DEBUG] JSON: $jsonInput" }
         }
         Default {
             Write-Output "[SCRIPT ERROR] Unknown event type: $eventType, JSON: $jsonInput"

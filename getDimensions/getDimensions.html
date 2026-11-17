@@ -1,59 +1,134 @@
 <!DOCTYPE html>
 <html>
-<body>
-    <canvas id="myCanvas" style="border:1px solid #000000;"></canvas>
+<body style="font-family: sans-serif;">
+    <div style="margin-bottom: 10px;">
+        <input type="file" id="imageLoader" accept="image/*" style="cursor: pointer;" />
+        <span id="dimensionsInfo" style="margin-left: 10px; color: #555; font-size: 14px;"></span>
+    </div>
 
-    <p id="output"></p>
+    <canvas id="myCanvas" style="border:1px solid #000000; cursor: crosshair; display: none;"></canvas>
+
+    <div style="margin-top: 10px;">
+        <span id="output" style="font-family: monospace; font-size: 16px;">Select an image (or place canvas.jpg in this folder)...</span>
+        <button id="copyBtn" onclick="copyCoords()" style="display: none; margin-left: 10px; padding: 4px 10px; cursor: pointer;">Copy</button>
+    </div>
 
     <script>
-        var canvas = document.getElementById('myCanvas');
+                var canvas = document.getElementById('myCanvas');
         var ctx = canvas.getContext('2d');
+        var outputEl = document.getElementById('output');
+        var copyBtn = document.getElementById('copyBtn');
+        var dimensionsInfo = document.getElementById('dimensionsInfo');
+        var imageLoader = document.getElementById('imageLoader');
 
         var image = new Image();
-        image.src = 'canvas.jpg';
+        var imageLoaded = false;
+        var currentFileName = 'canvas.jpg';
+
         image.onload = function() {
+            imageLoaded = true;
+            canvas.style.display = "block";
             canvas.width = this.naturalWidth;
             canvas.height = this.naturalHeight;
             ctx.drawImage(image, 0, 0, this.naturalWidth, this.naturalHeight);
+            dimensionsInfo.textContent = "Loaded: " + currentFileName + " (" + this.naturalWidth + "x" + this.naturalHeight + ")";
+            outputEl.textContent = "Click or drag on the image...";
+            copyBtn.style.display = "none";
         };
+
+        // Load any image chosen via the file picker
+        imageLoader.addEventListener('change', function(e) {
+            var file = e.target.files.item(0);
+            if (!file) return;
+            currentFileName = file.name;
+            var reader = new FileReader();
+            reader.onload = function(event) {
+                image.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // Automatically try loading canvas.jpg from the same folder on startup
+        image.src = 'canvas.jpg';
+
 
         var rect = {};
         var drag = false;
 
+        function clamp(val, min, max) {
+            return Math.max(min, Math.min(max, val));
+        }
+
         function drawRect() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height); // clear canvas
+            if (!imageLoaded) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(image, 0, 0, image.naturalWidth, image.naturalHeight);
-            ctx.strokeStyle = "#00ff13"; // set the rectangle color to green
-            // Make it bold
+            ctx.strokeStyle = "#00ff13";
             ctx.lineWidth = 3;
             ctx.strokeRect(rect.startX, rect.startY, rect.w, rect.h);
         }
 
         function mouseDown(e) {
-            rect.startX = e.pageX - this.offsetLeft;
-            rect.startY = e.pageY - this.offsetTop;
+            rect.startX = clamp(e.offsetX, 0, canvas.width);
+            rect.startY = clamp(e.offsetY, 0, canvas.height);
+            rect.w = 0;
+            rect.h = 0;
             drag = true;
-        }
-
-        function mouseUp() {
-            drag = false;
-            document.getElementById('output').innerHTML = rect.startY + "," + (rect.startY + rect.h) + "," + rect.startX + "," + (rect.startX + rect.w);
         }
 
         function mouseMove(e) {
             if (drag) {
-                rect.w = (e.pageX - this.offsetLeft) - rect.startX;
-                rect.h = (e.pageY - this.offsetTop) - rect.startY;
-                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                var currentX = clamp(e.offsetX, 0, canvas.width);
+                var currentY = clamp(e.offsetY, 0, canvas.height);
+                rect.w = currentX - rect.startX;
+                rect.h = currentY - rect.startY;
                 drawRect();
             }
         }
 
+        function mouseUp() {
+            if (!drag) return;
+            drag = false;
+
+            var top = clamp(Math.round(Math.min(rect.startY, rect.startY + rect.h)), 0, canvas.height);
+            var bottom = clamp(Math.round(Math.max(rect.startY, rect.startY + rect.h)), 0, canvas.height);
+            var left = clamp(Math.round(Math.min(rect.startX, rect.startX + rect.w)), 0, canvas.width);
+            var right = clamp(Math.round(Math.max(rect.startX, rect.startX + rect.w)), 0, canvas.width);
+
+            outputEl.textContent = top + "," + bottom + "," + left + "," + right;
+            copyBtn.style.display = "inline-block";
+            copyBtn.textContent = "Copy";
+
+            if (rect.w === 0 && rect.h === 0) {
+                drawRect(); // clears any previous box
+                ctx.fillStyle = "#00ff13";
+                ctx.fillRect(rect.startX - 2, rect.startY - 2, 5, 5);
+            }
+        }
+
+        function copyCoords() {
+            var text = outputEl.textContent;
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(text).then(showCopied);
+            } else {
+                var temp = document.createElement("textarea");
+                temp.value = text;
+                document.body.appendChild(temp);
+                temp.select();
+                document.execCommand("copy");
+                document.body.removeChild(temp);
+                showCopied();
+            }
+        }
+
+        function showCopied() {
+            copyBtn.textContent = "Copied!";
+            setTimeout(function() { copyBtn.textContent = "Copy"; }, 1500);
+        }
+
         canvas.addEventListener('mousedown', mouseDown, false);
-        canvas.addEventListener('mouseup', mouseUp, false);
         canvas.addEventListener('mousemove', mouseMove, false);
-
+        window.addEventListener('mouseup', mouseUp, false);
     </script>
-
 </body>
 </html>

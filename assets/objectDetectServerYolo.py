@@ -1,102 +1,162 @@
 #!/usr/bin/env python3
 from ultralytics import YOLO
 from PIL import Image
+import argparse
 import io
 import numpy as np
 import socket
 import json
+import sys
 import threading
 
-# Load the YOLO model outside the main server loop so that it's done only once
-model = YOLO("./yolov8n.pt")
+LOG_LEVELS = {
+    "error": 1,
+    "warning": 2,
+    "event": 3,
+    "notice": 4,
+    "info": 5,
+    "debug": 6,
+}
+
+parser = argparse.ArgumentParser(description="YOLO TCP Inference Server")
+parser.add_argument("--model", type=str, default="yolo26n.onnx", help="Model weights (.pt or .onnx)")
+parser.add_argument("--device", type=str, default="cpu", help="Backend: cpu, cuda, dml, openvino, mps")
+parser.add_argument("--device-id", type=int, default=0, help="Device index (-2=CPU, -1=AUTO, 0+=GPU)")
+parser.add_argument("--log-level", type=str, default="info", help="Log threshold: error, warning, event, notice, info, debug")
+parser.add_argument("--host", type=str, default="0.0.0.0", help="TCP bind address (default: 0.0.0.0)")
+parser.add_argument("--port", type=int, default=8555, help="TCP bind port (default: 8555)")
+
+args = parser.parse_args()
+
+CURRENT_THRESHOLD = LOG_LEVELS.get(args.log_level.lower().strip(), LOG_LEVELS["error"])
+
+
+def log(level: str, msg: str):
+    lvl = level.lower()
+    priority = LOG_LEVELS.get(lvl, 0)
+    if priority > CURRENT_THRESHOLD:
+        return
+
+    if lvl == "error":
+        print(msg, file=sys.stderr, flush=True)
+    else:
+        print(msg, flush=True)
+
+
+is_onnx = args.model.lower().endswith(".onnx")
+
+# Resolve Ultralytics device string
+if args.device == "cuda":
+    target_device = f"cuda:{args.device_id}"
+elif args.device == "mps" and not is_onnx:
+    target_device = "mps"
+else:
+    # For 'cpu', 'dml', 'openvino', and 'mps' with .onnx via ONNX Runtime, Ultralytics expects 'cpu'
+    target_device = "cpu"
+
+model = YOLO(args.model, task="detect") if is_onnx else YOLO(args.model)
+
+
+def configure_ort_provider(provider_name: str, provider_options=None):
+    """Attempts to bind an ONNX Runtime execution provider with graceful fallback to CPU."""
+    if not is_onnx:
+        log("warning", f"{provider_name} requires an .onnx model (got {args.model}). Falling back to CPU.")
+        return
+
+    try:
+        import onnxruntime as ort
+        available = ort.get_available_providers()
+        if provider_name not in available:
+            log("warning", f"{provider_name} not available in ONNX Runtime {available}. Falling back to CPU.")
+            return
+
+        # Warm up once so Ultralytics initializes predictor.model.session
+        dummy = np.zeros((640, 640, 3), dtype=np.uint8)
+        model(dummy, device="cpu", verbose=False)
+
+        if hasattr(model.predictor, "model") and hasattr(model.predictor.model, "session"):
+            entry = (provider_name, provider_options) if provider_options else provider_name
+            model.predictor.model.session.set_providers([entry, "CPUExecutionProvider"])
+            log("info", f"Active ONNX provider: {provider_name} (options={provider_options})")
+    except Exception as e:
+        log("warning", f"Failed to enable {provider_name}: {e}. Falling back to CPU.")
+
+
+if args.device == "dml":
+    configure_ort_provider("DmlExecutionProvider", {"device_id": args.device_id})
+elif args.device == "openvino":
+    ov_device = "CPU" if args.device_id == -2 else ("AUTO" if args.device_id < 0 else f"GPU.{args.device_id}")
+    configure_ort_provider("OpenVINOExecutionProvider", {"device_type": ov_device, "precision": "FP32"})
+elif args.device == "mps" and is_onnx:
+    configure_ort_provider("CoreMLExecutionProvider")
+else:
+    log("info", f"Using device: {target_device}")
+
 
 def recvall(sock, count):
     buf = b''
     while count:
         newbuf = sock.recv(count)
-        if not newbuf: return None
+        if not newbuf:
+            return None
         buf += newbuf
         count -= len(newbuf)
     return buf
 
+
 def handle_client(conn, addr):
-    while True:
-        # Read the frame length (assumed to be sent as a 4-byte integer)
-        frame_len_bytes = conn.recv(4)
-        if not frame_len_bytes:
-            print('Client closed connection.')
-            break
+    try:
+        while True:
+            frame_len_bytes = conn.recv(4)
+            if not frame_len_bytes:
+                log("debug", f"Client {addr} closed connection.")
+                break
 
-        frame_len = int.from_bytes(frame_len_bytes, 'big')
+            frame_len = int.from_bytes(frame_len_bytes, 'big')
+            frame_data = recvall(conn, frame_len)
+            if frame_data is None:
+                log("debug", f"Client {addr} closed connection.")
+                break
 
-        # Read the frame data
-        frame_data = recvall(conn, frame_len)
+            image = Image.open(io.BytesIO(frame_data))
+            image_np = np.array(image)
 
-        if frame_data is None:
-            print('Client closed connection.')
-            break
+            results, = model(image_np, device=target_device, verbose=False)
 
-        # Convert the raw bytes into an image
-        image = Image.open(io.BytesIO(frame_data))
+            predictions = []
+            for idx, (box, conf, cls) in enumerate(zip(results.boxes.xyxy, results.boxes.conf, results.boxes.cls)):
+                class_name = results.names[int(cls)]
+                predictions.append({
+                    'object': idx + 1,
+                    'class_name': class_name,
+                    'box': box.tolist(),
+                    'confidence': float(conf)
+                })
 
-        # Convert the image into a NumPy array
-        image_np = np.array(image)
-
-        # Here you would process the frame data with the YOLO model
-        results_list = model(image_np)  
-        results = results_list[0]
-
-        # Get the detected objects, their bounding boxes, and confidence scores
-        predictions = []
-        for idx, (box, conf, cls) in enumerate(zip(results.boxes.xyxy, results.boxes.conf, results.boxes.cls)):
-            # Look up the class name in the names dictionary
-            class_name = results.names[int(cls)]
-
-            # Append the result to the predictions list
-            predictions.append({
-                'object': idx + 1,
-                'class_name': class_name,
-                'box': box.tolist(),
-                'confidence': float(conf)
-            })
-
-        # Convert the predictions to a JSON string
-        predictions_json = json.dumps(predictions)
-
-        # Send the results back to the client
-        conn.sendall((predictions_json + '\n').encode())
-
-    # Close the connection when the loop exits
-    print(f"Closing connection from {addr}")
-    conn.close()
-
+            predictions_json = json.dumps(predictions)
+            conn.sendall((predictions_json + '\n').encode())
+    except Exception as e:
+        log("error", f"Exception handling client {addr}: {e}")
+    finally:
+        log("debug", f"Closing connection from {addr}")
+        conn.close()
 
 def main():
-    LISTEN_ADDR = "0.0.0.0"
-    LISTEN_PORT = 8555
-
-    # Create a socket object
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-
-    # Set the SO_REUSEADDR flag
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
 
-    # Bind the socket to a public host, and a port
-    s.bind((LISTEN_ADDR, LISTEN_PORT))
+    s.bind((args.host, args.port))
     s.listen(5)
-
-    print("Server is listening on %s:%d" % (LISTEN_ADDR, LISTEN_PORT))
+    log("info", f"Server listening on {args.host}:{args.port} using {args.model} ({args.device}:{args.device_id})")
 
     while True:
-        # Establish a connection with the client
         conn, addr = s.accept()
-        print(f"Got connection from {addr}")
-
-        # Handle the client connection in a new thread
-        thread = threading.Thread(target=handle_client, args=(conn, addr))
+        log("debug", f"Got connection from {addr}")
+        thread = threading.Thread(target=handle_client, args=(conn, addr), daemon=True)
         thread.start()
+
 
 if __name__ == "__main__":
     main()

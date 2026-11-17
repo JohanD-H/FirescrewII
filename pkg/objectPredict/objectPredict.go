@@ -8,8 +8,6 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
-	"io"
-	"io/fs"
 	"log"
 	"math"
 	"os"
@@ -19,31 +17,52 @@ import (
 	"sync"
     "strings"
 
-	onnx "github.com/8ff/onnxruntime_go"
+    onnx "github.com/8ff/onnxruntime_go"
 	"github.com/goki/freetype"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/fixed"
 )
 
+/*
 //go:embed models
 var models embed.FS
+*/
 
 //go:embed fonts
 var fonts embed.FS
 
+/*
 //go:embed lib/*
 var lib embed.FS
+*/
 
 type Config struct {
-	// ModelPath    string
-	Model        string
-	ModelWidth   int
-	ModelHeight  int
-	EnableCuda   bool
-	CudaDeviceID int
-	EnableCoreMl bool
+	Model          string
+	ModelsDir      string
+	LibDir         string
+	ModelWidth     int
+	ModelHeight    int
+	EnableCuda     bool
+	EnableDirectML bool
+	EnableOpenVINO bool
+	EnableCoreMl   bool
+	OnnxGPUDeviceID int
 }
 
+type Client struct {
+	ModelPath       string
+	ModelWidth      int
+	ModelHeight     int
+	LibPath         string
+	RuntimeSession  ModelSession
+	EnableCuda      bool
+	EnableDirectML  bool
+	EnableOpenVINO  bool
+	EnableCoreMl    bool
+	OnnxGPUDeviceID int
+	IsYolo26        bool
+}
+/*
 type Client struct {
 	ModelPath      string
 	ModelBasePath  string
@@ -56,6 +75,7 @@ type Client struct {
 	CudaDeviceID   int
 	EnableCoreMl   bool
 }
+*/
 
 type ModelSession struct {
 	Session *onnx.AdvancedSession
@@ -76,83 +96,156 @@ type Object struct {
 func Init(opt Config) (*Client, error) {
 	client := Client{}
 
+    libDir := opt.LibDir
+	if libDir == "" {
+		libDir = "lib"
+	}
+    
 	// Determine OS and architecture and set libPath
 	hostOs := runtime.GOOS
 	hostArch := runtime.GOARCH
 	switch {
 	case hostOs == "darwin" && hostArch == "arm64":
-		if opt.EnableCuda {
-			return &Client{}, fmt.Errorf("cuda not supported on darwin/arm64")
+		if opt.EnableCuda || opt.EnableDirectML {
+			return &Client{}, fmt.Errorf("cuda and directml not supported on darwin/arm64")
 		}
-		client.LibPath = filepath.Join("lib", "osx_arm64", "libonnxruntime.dylib")
-		
-	case hostOs == "linux" && hostArch == "amd64":
-		if opt.EnableCoreMl {
-			return &Client{}, fmt.Errorf("coreml not supported on linux/amd64")
-		}
-		if opt.EnableCuda {
-			client.LibPath = filepath.Join("lib", "linux_amd64_gpu", "libonnxruntime.so")
-		} else {
-			client.LibPath = filepath.Join("lib", "linux_amd64_cpu", "libonnxruntime.so")
-		}
-		
-	case hostOs == "linux" && hostArch == "arm64":
-		if opt.EnableCuda || opt.EnableCoreMl {
-			return &Client{}, fmt.Errorf("cuda and coreml not supported on linux/arm64")
-		}
-		client.LibPath = filepath.Join("lib", "linux_arm64_cpu", "libonnxruntime.so")
+		client.LibPath = filepath.Join(libDir, "osx_arm64", "libonnxruntime.dylib")
 
-	case hostOs == "windows" && hostArch == "amd64":
+		case hostOs == "linux" && hostArch == "amd64":
+		if opt.EnableCoreMl || opt.EnableDirectML {
+			return &Client{}, fmt.Errorf("coreml and directml not supported on linux/amd64")
+		}
+		if opt.EnableCuda && opt.EnableOpenVINO {
+			return &Client{}, fmt.Errorf("cannot enable both cuda and openvino simultaneously")
+		}
+		switch {
+		case opt.EnableCuda:
+			client.LibPath = filepath.Join(libDir, "linux_amd64_gpu_cuda", "libonnxruntime.so")
+		case opt.EnableOpenVINO:
+			client.LibPath = filepath.Join(libDir, "linux_amd64_openvino", "libonnxruntime.so")
+		default:
+			client.LibPath = filepath.Join(libDir, "linux_amd64_cpu", "libonnxruntime.so")
+		}
+
+
+	case hostOs == "linux" && hostArch == "arm64":
+		if opt.EnableCuda || opt.EnableCoreMl || opt.EnableDirectML {
+			return &Client{}, fmt.Errorf("cuda, coreml, and directml not supported on linux/arm64")
+		}
+		client.LibPath = filepath.Join(libDir, "linux_arm64_cpu", "libonnxruntime.so")
+
+		case hostOs == "windows" && hostArch == "amd64":
 		if opt.EnableCoreMl {
 			return &Client{}, fmt.Errorf("coreml not supported on windows/amd64")
 		}
-		// ⚡ REMOVED "lib" from the Join arguments to match the wildcard extraction structure
-		client.LibPath = filepath.Join("lib", "windows_amd64_cpu", "onnxruntime.dll")
+		enabledCount := 0
+		if opt.EnableCuda {
+			enabledCount++
+		}
+		if opt.EnableDirectML {
+			enabledCount++
+		}
+		if opt.EnableOpenVINO {
+			enabledCount++
+		}
+		if enabledCount > 1 {
+			return &Client{}, fmt.Errorf("cannot enable multiple execution providers simultaneously")
+		}
+		switch {
+		case opt.EnableCuda:
+			client.LibPath = filepath.Join(libDir, "windows_amd64_gpu_cuda", "onnxruntime.dll")
+		case opt.EnableDirectML:
+			client.LibPath = filepath.Join(libDir, "windows_amd64_gpu_dml", "onnxruntime.dll")
+		case opt.EnableOpenVINO:
+			client.LibPath = filepath.Join(libDir, "windows_amd64_openvino", "onnxruntime.dll")
+		default:
+			client.LibPath = filepath.Join(libDir, "windows_amd64_cpu", "onnxruntime.dll")
+		}
+
 
 	default:
 		return &Client{}, fmt.Errorf("unsupported OS or architecture: %s/%s", hostOs, hostArch)
 	}
 
-	// ⚡ Use cross-platform system temp folder instead of hardcoded "/tmp"
-	tmpDir := os.TempDir()
-
-	// Store libPath in temp file
-	var err error
-	client.LibExtractPath, err = extractLibs(lib, tmpDir)
+	// Resolve absolute path so Windows finds companion DLLs (like onnxruntime_providers_cuda.dll) in the same folder
+	absLibPath, err := filepath.Abs(client.LibPath)
 	if err != nil {
-		return &Client{}, err
+		return &Client{}, fmt.Errorf("failed to resolve absolute libPath: %w", err)
+	}
+	client.LibPath = absLibPath
+
+	if _, err := os.Stat(client.LibPath); err != nil {
+		return &Client{}, fmt.Errorf("onnxruntime library not found at %s: %w", client.LibPath, err)
 	}
 
-	// ⚡ Use filepath.Join to cleanly bridge paths on Windows vs Linux
-	fullLibCheckPath := filepath.Join(client.LibExtractPath, client.LibPath)
-	if _, err := os.Stat(fullLibCheckPath); err != nil {
-		return &Client{}, fmt.Errorf("libPath does not exist: %s", fullLibCheckPath)
+	// Determine models directory on disk
+	modelsDir := opt.ModelsDir
+	if modelsDir == "" {
+		modelsDir = "models"
+	}
+
+	// Normalize model name (allow "yolo26n" or "yolo26n.onnx")
+	modelName := opt.Model
+	if modelName == "" {
+		modelName = "yolo26n.onnx"
+	} else if !strings.HasSuffix(modelName, ".onnx") {
+		modelName = modelName + ".onnx"
+	}
+
+	// Detect YOLO26 architecture for output tensor shape (1x300x6 vs 1x84x8400)
+	if strings.Contains(strings.ToLower(modelName), "yolo26") {
+		client.IsYolo26 = true
+	}
+
+	client.ModelPath = filepath.Join(modelsDir, modelName)
+
+	// Verify the model exists on disk
+	if _, err := os.Stat(client.ModelPath); err != nil {
+		return &Client{}, fmt.Errorf("model not found at %s: %w", client.ModelPath, err)
 	}
 
 	// Prepare models using the dynamic tmpDir path
-	modelTempPath, err := extractModels(models, tmpDir)
+	/*
+    modelTempPath, err := extractModels(models, tmpDir)
 	if err != nil {
 		return &Client{}, err
 	}
 	client.ModelBasePath = modelTempPath 
 
 	// ⚡ Handle the model paths cleanly using cross-platform separators
-	modelName := "yolov8n.onnx"
+		modelName := "yolov8n.onnx"
 	switch opt.Model {
 	case "yolov8s":
 		modelName = "yolov8s.onnx"
 	case "yolov8m":
 		modelName = "yolov8m.onnx"
-    case "yolo11n":
+	case "yolo11n":
 		modelName = "yolo11n.onnx"
 	case "yolo11s":
 		modelName = "yolo11s.onnx"
 	case "yolo11m":
 		modelName = "yolo11m.onnx"
+	case "yolo26n":
+		modelName = "yolo26n.onnx"
+		client.IsYolo26 = true
+	case "yolo26s":
+		modelName = "yolo26s.onnx"
+		client.IsYolo26 = true
+	case "yolo26m":
+		modelName = "yolo26m.onnx"
+		client.IsYolo26 = true
+	case "yolo26l":
+		modelName = "yolo26l.onnx"
+		client.IsYolo26 = true
+	case "yolo26x":
+		modelName = "yolo26x.onnx"
+		client.IsYolo26 = true
 	default:
-		// Optional: if opt.Model already ends with .onnx, use it directly
 		if strings.HasSuffix(opt.Model, ".onnx") {
 			modelName = opt.Model
+			if strings.Contains(strings.ToLower(modelName), "yolo26") {
+				client.IsYolo26 = true
+			}
 		}
 	}
 	client.ModelPath = filepath.Join(modelTempPath, "models", modelName)
@@ -161,9 +254,9 @@ func Init(opt Config) (*Client, error) {
 	if _, err := os.Stat(client.ModelPath); err != nil {
 		return &Client{}, fmt.Errorf("modelPath does not exist: %s", client.ModelPath)
 	}
+    */
 
 	// Copy config options
-	client.CudaDeviceID = opt.CudaDeviceID
 	client.ModelWidth = opt.ModelWidth
 	client.ModelHeight = opt.ModelHeight
 
@@ -175,7 +268,10 @@ func Init(opt Config) (*Client, error) {
 	}
 
 	client.EnableCuda = opt.EnableCuda
+	client.EnableDirectML = opt.EnableDirectML
+	client.EnableOpenVINO = opt.EnableOpenVINO
 	client.EnableCoreMl = opt.EnableCoreMl
+	client.OnnxGPUDeviceID = opt.OnnxGPUDeviceID
 
 	// Create session
 	ses, err := client.initSession()
@@ -197,11 +293,12 @@ func (c *Client) Predict(imgRaw image.Image) ([]Object, *image.RGBA, error) {
 		return nil, nil, fmt.Errorf("error running session: %w", err)
 	}
 
-	objects := processOutput(c.RuntimeSession.Output.GetData(), img_width, img_height)
+	objects := processOutput(c.RuntimeSession.Output.GetData(), img_width, img_height, c.IsYolo26)
 	return objects, resizedImage, nil
 }
 
 func (c *Client) initSession() (ModelSession, error) {
+    /*
 	// Change dir to libExtractPath and then change back
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -211,16 +308,24 @@ func (c *Client) initSession() (ModelSession, error) {
 	if err != nil {
 		return ModelSession{}, err
 	}
-
-	onnx.SetSharedLibraryPath(c.LibPath) // Set libPath
-	err = onnx.InitializeEnvironment()
-	if err != nil {
-		return ModelSession{}, err
+    */
+    
+	libDir := filepath.Dir(c.LibPath)
+	if runtime.GOOS == "windows" {
+		_ = os.Setenv("PATH", libDir+";"+os.Getenv("PATH"))
 	}
+
+	onnx.SetSharedLibraryPath(c.LibPath)
+	if err := onnx.InitializeEnvironment(); err != nil {
+		return ModelSession{}, fmt.Errorf("error initializing onnx environment: %w", err)
+	}
+    
+    /*
 	err = os.Chdir(cwd) // Change back to cwd
 	if err != nil {
 		return ModelSession{}, err
 	}
+    */
 
 	options, e := onnx.NewSessionOptions()
 	if e != nil {
@@ -240,29 +345,53 @@ func (c *Client) initSession() (ModelSession, error) {
 	}
 
 	switch {
-	case c.EnableCoreMl: // If CoreML is enabled, append the CoreML execution provider
-		e = options.AppendExecutionProviderCoreML(0)
-		if e != nil {
-			options.Destroy()
+	case c.EnableCoreMl:
+		err := options.AppendExecutionProviderCoreML(0)
+		if err != nil {
 			return ModelSession{}, err
 		}
-		defer options.Destroy()
-	case c.EnableCuda: // If CUDA is enabled, append the CUDA execution provider
+
+	case c.EnableDirectML:
+		if err := options.AppendExecutionProviderDirectML(c.OnnxGPUDeviceID); err != nil {
+			return ModelSession{}, fmt.Errorf("error appending DirectML execution provider: %w", err)
+		}
+
+	case c.EnableOpenVINO:
+		ovDevice := "AUTO"
+		if c.OnnxGPUDeviceID == -2 {
+			ovDevice = "CPU"
+		} else if c.OnnxGPUDeviceID >= 0 {
+			ovDevice = fmt.Sprintf("GPU.%d", c.OnnxGPUDeviceID)
+		}
+
+		cacheDir := filepath.Join(filepath.Dir(c.ModelPath), "ov_cache")
+		_ = os.MkdirAll(cacheDir, 0755)
+
+		if err := options.AppendExecutionProviderOpenVINO(map[string]string{
+			"device_type": ovDevice,
+			"precision":   "FP32",
+			"cache_dir":   cacheDir,
+		}); err != nil {
+			return ModelSession{}, fmt.Errorf("error appending OpenVINO execution provider: %w", err)
+		}
+
+	case c.EnableCuda:
 		cudaOptions, err := onnx.NewCUDAProviderOptions()
 		if err != nil {
 			return ModelSession{}, fmt.Errorf("error creating CUDA provider options: %w", err)
 		}
 		defer cudaOptions.Destroy()
 
-		// This is a clunky API, but it reflects how the underlying C API sets CUDA options.
-		err = cudaOptions.Update(map[string]string{"device_id": fmt.Sprintf("%d", c.CudaDeviceID)})
+		err = cudaOptions.Update(map[string]string{"device_id": fmt.Sprintf("%d", c.OnnxGPUDeviceID)})
 		if err != nil {
 			return ModelSession{}, fmt.Errorf("error updating CUDA provider options: %w", err)
 		}
 
-		options.AppendExecutionProviderCUDA(cudaOptions) // Append the CUDA execution provider
-
+		if err := options.AppendExecutionProviderCUDA(cudaOptions); err != nil {
+			return ModelSession{}, fmt.Errorf("error appending CUDA execution provider: %w", err)
+		}
 	}
+
 
 	// Create and prepare a blank image
 	blankImage := CreateBlankImage(c.ModelWidth, c.ModelHeight)
@@ -274,12 +403,25 @@ func (c *Client) initSession() (ModelSession, error) {
 		return ModelSession{}, fmt.Errorf("error creating input tensor: %w", err)
 	}
 
+    var outputShape onnx.Shape
+	if c.IsYolo26 {
+		outputShape = onnx.NewShape(1, 300, 6)
+	} else {
+		outputShape = onnx.NewShape(1, 84, 8400)
+	}
+
+	outputTensor, err := onnx.NewEmptyTensor[float32](outputShape)
+	if err != nil {
+		return ModelSession{}, fmt.Errorf("error creating output tensor: %w", err)
+	}
+    /*
 	outputShape := onnx.NewShape(1, 84, 8400)
 	outputTensor, err := onnx.NewEmptyTensor[float32](outputShape)
 	if err != nil {
 		return ModelSession{}, fmt.Errorf("error creating output tensor: %w", err)
 	}
-
+    */
+    
 	// Try standard Ultralytics output name ("output0") first, then fall back to "output" and "predictions"
 	var session *onnx.AdvancedSession
 	for _, outName := range []string{"output0", "output", "predictions"} {
@@ -301,17 +443,6 @@ func (c *Client) initSession() (ModelSession, error) {
 		inputTensor.Destroy()
 		outputTensor.Destroy()
 		return ModelSession{}, fmt.Errorf("error creating/validating ONNX session: %w", err)
-	}
-
-	if err != nil || session == nil {
-		inputTensor.Destroy()
-		outputTensor.Destroy()
-		return ModelSession{}, fmt.Errorf("error creating/validating ONNX session: %w", err)
-	}
-	if err != nil {
-		inputTensor.Destroy()
-		outputTensor.Destroy()
-		return ModelSession{}, fmt.Errorf("error creating ONNX session: %w", err)
 	}
 
 	return ModelSession{
@@ -362,6 +493,38 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 	// Calculate rows per goroutine
 	rowsPerGoroutine := c.ModelHeight / numGoroutines
 
+	pix := paddedImage.Pix
+	stride := paddedImage.Stride
+	planeSize := c.ModelWidth * c.ModelHeight
+
+	for i := 0; i < numGoroutines; i++ {
+		// Calculate the start and end rows for this goroutine
+		startY := i * rowsPerGoroutine
+		endY := (i + 1) * rowsPerGoroutine
+		if i == numGoroutines-1 {
+			endY = c.ModelHeight
+		}
+
+		wg.Add(1)
+
+		go func(startY, endY int) {
+			defer wg.Done()
+
+			for y := startY; y < endY; y++ {
+				rowOffset := y * stride
+				redRowIdx := y * c.ModelWidth
+				for x := 0; x < c.ModelWidth; x++ {
+					p := rowOffset + x*4
+					redIdx := redRowIdx + x
+
+					inputArray[redIdx] = float32(pix[p]) / 255.0
+					inputArray[redIdx+planeSize] = float32(pix[p+1]) / 255.0
+					inputArray[redIdx+2*planeSize] = float32(pix[p+2]) / 255.0
+				}
+			}
+		}(startY, endY)
+	}
+    /*
 	for i := 0; i < numGoroutines; i++ {
 		// Calculate the start and end rows for this goroutine
 		startY := i * rowsPerGoroutine
@@ -394,6 +557,7 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 			}
 		}(startY, endY)
 	}
+    */
 
 	// Wait for all goroutines to complete
 	wg.Wait()
@@ -401,6 +565,93 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 	return inputArray, int64(c.ModelWidth), int64(c.ModelHeight), paddedImage
 }
 
+func processOutput(output []float32, imgWidth, imgHeight int64, isYolo26 bool) []Object {
+	objects := []Object{}
+
+	if isYolo26 {
+		// YOLO26 NMS-free output: [1, 300, 6] -> [x1, y1, x2, y2, confidence, class_id]
+		for i := 0; i < 300; i++ {
+			offset := i * 6
+			probability := output[offset+4]
+
+			if math.IsNaN(float64(probability)) || math.IsInf(float64(probability), 0) || probability < 0.5 {
+				continue
+			}
+
+			classID := int(output[offset+5])
+			if classID < 0 || classID >= len(Yolo_classes) {
+				continue
+			}
+
+			x1 := output[offset+0] / 640.0 * float32(imgWidth)
+			y1 := output[offset+1] / 640.0 * float32(imgHeight)
+			x2 := output[offset+2] / 640.0 * float32(imgWidth)
+			y2 := output[offset+3] / 640.0 * float32(imgHeight)
+
+			objects = append(objects, Object{
+				ClassName:  Yolo_classes[classID],
+				ClassID:    classID,
+				Confidence: probability,
+				X1:         x1,
+				Y1:         y1,
+				X2:         x2,
+				Y2:         y2,
+			})
+		}
+
+		// Sort by confidence (NMS is already baked into the model)
+		sort.Slice(objects, func(i, j int) bool {
+			return objects[i].Confidence > objects[j].Confidence
+		})
+		return objects
+	}
+
+	// --- Existing YOLOv8 / YOLO11 logic ([1, 84, 8400] + NMS) ---
+	for idx := 0; idx < 8400; idx++ {
+		classID, probability := 0, float32(0.0)
+		for col := 0; col < 80; col++ {
+			currentProb := output[8400*(col+4)+idx]
+			if currentProb > probability {
+				probability = currentProb
+				classID = col
+			}
+		}
+
+		if probability < 0.5 {
+			continue
+		}
+
+		label := Yolo_classes[classID]
+
+		xc, yc, w, h := output[idx], output[8400+idx], output[2*8400+idx], output[3*8400+idx]
+		x1 := (xc - w/2) / 640 * float32(imgWidth)
+		y1 := (yc - h/2) / 640 * float32(imgHeight)
+		x2 := (xc + w/2) / 640 * float32(imgWidth)
+		y2 := (yc + h/2) / 640 * float32(imgHeight)
+
+		objects = append(objects, Object{ClassName: label, ClassID: classID, Confidence: probability, X1: x1, Y1: y1, X2: x2, Y2: y2})
+	}
+
+	sort.Slice(objects, func(i, j int) bool {
+		return objects[i].Confidence > objects[j].Confidence
+	})
+
+	result := []Object{}
+	for len(objects) > 0 {
+		firstObject := objects[0]
+		result = append(result, firstObject)
+		tmp := []Object{}
+		for _, object := range objects[1:] {
+			if iou(firstObject, object) < 0.7 {
+				tmp = append(tmp, object)
+			}
+		}
+		objects = tmp
+	}
+
+	return result
+}
+/*
 func processOutput(output []float32, imgWidth, imgHeight int64) []Object {
 	objects := []Object{}
 
@@ -452,6 +703,7 @@ func processOutput(output []float32, imgWidth, imgHeight int64) []Object {
 
 	return result
 }
+*/
 
 func iou(box1, box2 Object) float64 {
 	intersectArea := intersection(box1, box2)
@@ -526,6 +778,7 @@ var Yolo_classes = []string{
 	"clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush",
 }
 
+/*
 // Change the first argument from 'data []byte' to 'embedFS embed.FS'
 func extractLibs(embedFS embed.FS, tempBasePath string) (string, error) {
 	//fmt.Println("[DEBUG] === Starting extractLibs ===")
@@ -617,7 +870,9 @@ func extractLibs(embedFS embed.FS, tempBasePath string) (string, error) {
 	//fmt.Println("[DEBUG] === extractLibs Completed Without Crashing ===")
 	return tempDir, nil
 }
+*/
 
+/*
 func extractModels(embedFS embed.FS, tempBasePath string) (string, error) {
 	// Remove if exists and recreate a dir named objectPredictModels.a30da82de8eae8 in tempBasePath
 	tempDir := filepath.Join(tempBasePath, "objectPredictModels.a30da82de8eae8")
@@ -692,8 +947,10 @@ func extractModels(embedFS embed.FS, tempBasePath string) (string, error) {
 
 	return tempDir, nil
 }
+*/
 
 func (c *Client) Close() {
+    /*
 	// Cleanup temp dir
 	if c.LibExtractPath != "" {
 		if err := os.RemoveAll(c.LibExtractPath); err != nil {
@@ -707,6 +964,7 @@ func (c *Client) Close() {
 			fmt.Println("Warning: error removing ModelBasePath:", err)
 		}
 	}
+    */
 
 	c.RuntimeSession.Session.Destroy() // Cleanup session
 	c.RuntimeSession.Input.Destroy()   // Cleanup input

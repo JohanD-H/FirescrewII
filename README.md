@@ -32,12 +32,39 @@ Things added/fixed in last 3 days:
 - Discord server has been added
 - Docker image will now fetch latest binaries from github at runtime
 - Fixed ffprobe ftps parsing/Added resolution/fps bypass parameters
+
+In November 2026:
+- Made fully os aware (as far as paths), be it linux, MasOS or Windows.
+- Added ignoreAreaClasses box naming in streamImage, this allows each box to have a name
+  and makes ingoreAreas easily identifiable (when there are many ignoreAreaClasses defined)!
+- Changed embeddedObjectScript checking. It is less restrictive, especially if yolo.. is used, 
+  why require a script needing to be specified by a specific name?
+- All 80 COCO objects are added using free font in the WebUI.
+- Enhanced the getDimentions html
+- Code is reworked, example main() function split into multiple functions.
+- Some issues found during testing fixed!
+- Yolo11<n,s,m> added.
+- Both the native Go ONNX backend and the Python TCP inference server now support YOLOv8, YOLO11,
+  and YOLO26 across DirectML, OpenVINO, CUDA, CoreML, and CPU.
+- networkObjectDetectServer, everything is configurable right from config.json, what changed:
+    - Default ("networkObjectDetectServer": ""): Runs locally on 127.0.0.1:8555.
+      Native Go ONNX (onnxModel != ""): Skips script and remote checks completely.
+    - Port conflict ("networkObjectDetectServer": "127.0.0.1:9001" with EmbeddedObjectScript set):
+      Launches Python on 127.0.0.1:9001 and connects Go to 127.0.0.1:9001 automatically.
+      Local Python Script (onnxModel == "" and embeddedObjectScript != ""): Resolves the script path,
+      verifies both the script and OnnxScriptModel exist on disk, and launches Python on
+      NetworkObjectDetectServer (defaulting to 127.0.0.1:8555).
+    - Remote AI server ("networkObjectDetectServer": "192.168.1.50:8555" with onnxModel == "",
+      "EmbeddedObjectScript": ""):
+      Connects over the network to a dedicated GPU machine running objectDetectServerYolo.py
+       --host 0.0.0.0 --port 8555.
 ```
 
 ## Quick Start Demo
-```bash
+```Linux
 docker run --rm -it -p 8080:8080 8fforg/firescrew:latest demo
 ```
+
 `# Point your browser to http://localhost:8080`
 
 ## WebUI
@@ -56,6 +83,16 @@ WebUI Supports natural language processing for searching events, here are some o
     - `people cars today between 10am and 1pm`
 - **With Camera Name**
     - `front cars today`
+- **Week**
+    - `This week`
+    - `Last week`
+    - `Weekend`
+- **Month**
+    - `This month`
+    - `Last month`
+- **Year**
+    - `This year - Just be aware what (i.e. how many files) is asked for!`
+    - `Last yaer - Just be aware what (i.e. how many files) is asked for!`
 
 * Background color of the events signify the same event to make it easier to separate them
 ![demo2](media/demo.png)
@@ -116,17 +153,17 @@ Usage: firescrew [configfile]
 
 ### Local
 Create a template config file
-```bash
+```bash/powershell
 ./firescrew -t > config.json
 ```
 
 Start object detection
-```bash
+```bash/powershell
 ./firescrew config.json
 ```
 
 Starting WebUI
-```bash
+```bash/powershell
 ./firescrew -s rec/hi :8080
 ```
 
@@ -135,6 +172,9 @@ Starting WebUI
 This will start a demo stream at `rtsp://localhost:8553/lo` and `rtsp://localhost:8554/hi`
 ```bash
 cd demoStream && ./startDemoStream.sh
+```
+```powershell
+cd demoStream ; ./startDemoStream.ps1
 ```
 
 ## Command line options
@@ -347,8 +387,5 @@ Your insights and perspectives are vital in shaping the future of Firescrew. Tog
 
 
 ## Roadmap
-- GetDimensions Web UI
-- Add uploading footage to S3 compatible cloud host
-- HA Integration
-- Standardize the way adapter scripts return data
+- TBD
 - Yaml Config ?
