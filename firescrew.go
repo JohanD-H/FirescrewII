@@ -53,9 +53,6 @@ var Version string
 var gifSliceMutex sync.Mutex
 var gifSlice []image.RGBA
 
-/*
-//go:embed assets/*
-*/
 //go:embed assets/fonts/Changes.ttf
 var assetsFs embed.FS
 
@@ -107,15 +104,10 @@ type Config struct {
         OnnxLibDir                string   `json:"onnxLibDir"`
 		OnnxEnableCoreMl          bool     `json:"onnxEnableCoreMl"`
         OnnxEnableCuda            bool     `json:"onnxEnableCuda"`
-        //OnnxCudaDeviceId          int      `json:"onnxCudaDeviceId"`
         OnnxEnableDirectML        bool     `json:"onnxEnableDirectML"`
-        //OnnxDirectMLDeviceId      int      `json:"onnxDirectMLDeviceId"`
         OnnxGPUDeviceID           int      `json:"onnxGPUDeviceID"`
 		EmbeddedObjectScript      string   `json:"EmbeddedObjectScript"`
-        //YoloModel                 string   `json:"yoloModel"`
-        //YoloScriptModel           string   `json:"yoloScriptModel"`
         OnnxScriptModel           string   `json:"onnxScriptModel"`
-        //YoloEnableOpenVINO        bool     `json:"yoloEnableOpenVINO"`
         OnnxEnableOpenVINO        bool     `json:"onnxEnableOpenVINO"`
 		PythonPath                string   `json:"pythonPath"`
 		ConfidenceMinThreshold    float64  `json:"confidenceMinThreshold"`
@@ -517,20 +509,6 @@ func readConfig(path string) Config {
 			config.Motion.OnnxScriptModel = "yolo26n.onnx"
 		}
 	}
-    /*
-	if config.Motion.OnnxModel == "" {
-		if config.Motion.EmbeddedObjectScript == "" {
-			Log("error", fmt.Sprintf("Error parsing config file: %v", errors.New("embeddedObjectScript must be set")))
-			os.Exit(1)
-		}
-
-		// Should EmbeddedObjectScript really be forced to only these three names, why not myObjectScript.py for example?
-		//if config.Motion.EmbeddedObjectScript != "objectDetectServerYolo.py" && config.Motion.EmbeddedObjectScript != "objectDetectServerCoral.py" && config.Motion.EmbeddedObjectScript != "objectDetectServerCoreML.py" {
-		//    Log("error", fmt.Sprintf("Error parsing config file: %v", errors.New("embeddedObjectScript must be either objectDetectServerYolo.py, objectDetectServerCoral.py or objectDetectServerCoreML.py")))
-		//    os.Exit(1)
-		//}
-	}
-    */
 
 	// Print helper to show configuration properties nicer.
     	withDetail := func(val any, detail string) string {
@@ -708,8 +686,6 @@ func Log(level, msg string) {
 		threshold = logLevels["error"]
 	}
 
-    //fmt.Printf("[DEBUG] Log level %s\n", level)
-
 	// Look up the incoming message's priority (unknown levels default to 0 so they always print)
 	msgPriority, exists := logLevels[strings.ToLower(level)]
 	if exists && msgPriority > threshold {
@@ -744,7 +720,6 @@ func getStreamInfo(rtspURL string) (StreamInfo, error) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		Log("debug", fmt.Sprintf("ffprobe failed for URL [%s] with output: %s", rtspURL, string(output)))
-		// Log("debug", fmt.Sprintf("ffprobe output: %s", output))
 		return StreamInfo{}, err
 	}
 
@@ -1384,22 +1359,10 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 				return
 			}
             
-            //imgW := float32(resizedImage.Bounds().Dx())
-			//imgH := float32(resizedImage.Bounds().Dy())
-
 			took := time.Since(timer).Milliseconds()
 			for _, object := range objects {
 
 				x1, y1, x2, y2 := object.X1, object.Y1, object.X2, object.Y2
-                /*
-				// Scale normalized [0..1] coordinates to resizedImage pixel dimensions
-				if x2 <= 1.0 && y2 <= 1.0 {
-					x1 *= imgW
-					x2 *= imgW
-					y1 *= imgH
-					y2 *= imgH
-				}
-                */
 
 				predict = append(predict, Prediction{
 					Object:     object.ClassID,
@@ -1798,11 +1761,6 @@ func findObjectPosition(object TrackedObject) bool {
         if !isSameObjectCategory(lastPositions[i].Class, object.Class) {
 			continue
 		}
-        /* In stead of this
-		if lastPositions[i].Class != object.Class {
-			continue
-		}
-        */
         
 		dx := float64(object.Center.X - lastPositions[i].Center.X)
 		dy := float64(object.Center.Y - lastPositions[i].Center.Y)
@@ -2225,63 +2183,6 @@ func readOutput(r io.ReadCloser, level string) {
 		}
 	}
 }
-
-/*
-// Function that copies assetsFs to the OS temp directory in a random folder and returns path
-func copyAssetsToTemp() string {
-	// Create a random folder inside the native OS temp directory
-	r := rand.New(rand.NewSource(time.Now().UnixNano()))
-
-	// FIX: Use os.TempDir() and filepath.Join to support both Windows and Linux
-	tempDir := filepath.Join(os.TempDir(), fmt.Sprintf("firescrew_%d", r.Intn(1000)+1))
-
-	// FIX: Use MkdirAll to automatically construct any missing parent pathways
-	err := os.MkdirAll(tempDir, 0755)
-	if err != nil {
-		panic(err)
-	}
-
-	// Delete the temporary directory when the application exits
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-c
-		os.RemoveAll(tempDir)
-		os.Exit(0)
-	}()
-
-	// Copy assets to temp dir
-	assets, err := assetsFs.ReadDir("assets")
-	if err != nil {
-		panic(err)
-	}
-
-	for _, asset := range assets {
-		if asset.IsDir() {
-			continue
-		}
-		data, err := assetsFs.ReadFile("assets/" + asset.Name())
-		if err != nil {
-			panic(err)
-		}
-
-		err = os.WriteFile(filepath.Join(tempDir, asset.Name()), data, 0644)
-		if err != nil {
-			panic(err)
-		}
-
-		// Make *.py files executable (Safe non-blocking execution on Windows)
-		if filepath.Ext(asset.Name()) == ".py" {
-			err = os.Chmod(filepath.Join(tempDir, asset.Name()), 0755)
-			if err != nil {
-				panic(err)
-			}
-		}
-	}
-
-	return tempDir
-}
-*/
 
 // This function prints out embedded template.json file
 func printTemplateFile() {

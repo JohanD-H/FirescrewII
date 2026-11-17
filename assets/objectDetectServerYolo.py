@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from ultralytics import YOLO
 from PIL import Image
+import os
 import argparse
 import io
 import numpy as np
@@ -81,17 +82,21 @@ def configure_ort_provider(provider_name: str, provider_options=None):
     except Exception as e:
         log("warning", f"Failed to enable {provider_name}: {e}. Falling back to CPU.")
 
-
 if args.device == "dml":
     configure_ort_provider("DmlExecutionProvider", {"device_id": args.device_id})
 elif args.device == "openvino":
-    ov_device = "CPU" if args.device_id == -2 else ("AUTO" if args.device_id < 0 else f"GPU.{args.device_id}")
-    configure_ort_provider("OpenVINOExecutionProvider", {"device_type": ov_device, "precision": "FP32"})
+    ov_device = "CPU" if args.device_id == -2 else ("AUTO:GPU,CPU" if args.device_id < 0 else f"GPU.{args.device_id}")
+    ov_cache = os.path.join(os.path.dirname(os.path.abspath(args.model)), "ov_cache")
+    os.makedirs(ov_cache, exist_ok=True)
+    configure_ort_provider("OpenVINOExecutionProvider", {
+        "device_type": ov_device,
+        "precision": "FP32",
+        "cache_dir": ov_cache,
+    })
 elif args.device == "mps" and is_onnx:
     configure_ort_provider("CoreMLExecutionProvider")
 else:
     log("info", f"Using device: {target_device}")
-
 
 def recvall(sock, count):
     buf = b''

@@ -23,18 +23,8 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-/*
-//go:embed models
-var models embed.FS
-*/
-
 //go:embed fonts
 var fonts embed.FS
-
-/*
-//go:embed lib/*
-var lib embed.FS
-*/
 
 type Config struct {
 	Model          string
@@ -62,20 +52,6 @@ type Client struct {
 	OnnxGPUDeviceID int
 	IsYolo26        bool
 }
-/*
-type Client struct {
-	ModelPath      string
-	ModelBasePath  string
-	ModelWidth     int
-	ModelHeight    int
-	LibPath        string
-	LibExtractPath string
-	RuntimeSession ModelSession
-	EnableCuda     bool
-	CudaDeviceID   int
-	EnableCoreMl   bool
-}
-*/
 
 type ModelSession struct {
 	Session *onnx.AdvancedSession
@@ -204,58 +180,6 @@ func Init(opt Config) (*Client, error) {
 		return &Client{}, fmt.Errorf("model not found at %s: %w", client.ModelPath, err)
 	}
 
-	// Prepare models using the dynamic tmpDir path
-	/*
-    modelTempPath, err := extractModels(models, tmpDir)
-	if err != nil {
-		return &Client{}, err
-	}
-	client.ModelBasePath = modelTempPath 
-
-	// ⚡ Handle the model paths cleanly using cross-platform separators
-		modelName := "yolov8n.onnx"
-	switch opt.Model {
-	case "yolov8s":
-		modelName = "yolov8s.onnx"
-	case "yolov8m":
-		modelName = "yolov8m.onnx"
-	case "yolo11n":
-		modelName = "yolo11n.onnx"
-	case "yolo11s":
-		modelName = "yolo11s.onnx"
-	case "yolo11m":
-		modelName = "yolo11m.onnx"
-	case "yolo26n":
-		modelName = "yolo26n.onnx"
-		client.IsYolo26 = true
-	case "yolo26s":
-		modelName = "yolo26s.onnx"
-		client.IsYolo26 = true
-	case "yolo26m":
-		modelName = "yolo26m.onnx"
-		client.IsYolo26 = true
-	case "yolo26l":
-		modelName = "yolo26l.onnx"
-		client.IsYolo26 = true
-	case "yolo26x":
-		modelName = "yolo26x.onnx"
-		client.IsYolo26 = true
-	default:
-		if strings.HasSuffix(opt.Model, ".onnx") {
-			modelName = opt.Model
-			if strings.Contains(strings.ToLower(modelName), "yolo26") {
-				client.IsYolo26 = true
-			}
-		}
-	}
-	client.ModelPath = filepath.Join(modelTempPath, "models", modelName)
-
-	// Check if model file exists safely
-	if _, err := os.Stat(client.ModelPath); err != nil {
-		return &Client{}, fmt.Errorf("modelPath does not exist: %s", client.ModelPath)
-	}
-    */
-
 	// Copy config options
 	client.ModelWidth = opt.ModelWidth
 	client.ModelHeight = opt.ModelHeight
@@ -298,18 +222,6 @@ func (c *Client) Predict(imgRaw image.Image) ([]Object, *image.RGBA, error) {
 }
 
 func (c *Client) initSession() (ModelSession, error) {
-    /*
-	// Change dir to libExtractPath and then change back
-	cwd, err := os.Getwd()
-	if err != nil {
-		return ModelSession{}, err
-	}
-	err = os.Chdir(c.LibExtractPath) // Change dir to libExtractPath
-	if err != nil {
-		return ModelSession{}, err
-	}
-    */
-    
 	libDir := filepath.Dir(c.LibPath)
 	if runtime.GOOS == "windows" {
 		_ = os.Setenv("PATH", libDir+";"+os.Getenv("PATH"))
@@ -320,13 +232,6 @@ func (c *Client) initSession() (ModelSession, error) {
 		return ModelSession{}, fmt.Errorf("error initializing onnx environment: %w", err)
 	}
     
-    /*
-	err = os.Chdir(cwd) // Change back to cwd
-	if err != nil {
-		return ModelSession{}, err
-	}
-    */
-
 	options, e := onnx.NewSessionOptions()
 	if e != nil {
 		return ModelSession{}, fmt.Errorf("error creating session options: %w", e)
@@ -357,7 +262,7 @@ func (c *Client) initSession() (ModelSession, error) {
 		}
 
 	case c.EnableOpenVINO:
-		ovDevice := "AUTO"
+		ovDevice := "AUTO:GPU,CPU"
 		if c.OnnxGPUDeviceID == -2 {
 			ovDevice = "CPU"
 		} else if c.OnnxGPUDeviceID >= 0 {
@@ -414,13 +319,6 @@ func (c *Client) initSession() (ModelSession, error) {
 	if err != nil {
 		return ModelSession{}, fmt.Errorf("error creating output tensor: %w", err)
 	}
-    /*
-	outputShape := onnx.NewShape(1, 84, 8400)
-	outputTensor, err := onnx.NewEmptyTensor[float32](outputShape)
-	if err != nil {
-		return ModelSession{}, fmt.Errorf("error creating output tensor: %w", err)
-	}
-    */
     
 	// Try standard Ultralytics output name ("output0") first, then fall back to "output" and "predictions"
 	var session *onnx.AdvancedSession
@@ -524,41 +422,6 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 			}
 		}(startY, endY)
 	}
-    /*
-	for i := 0; i < numGoroutines; i++ {
-		// Calculate the start and end rows for this goroutine
-		startY := i * rowsPerGoroutine
-		endY := (i + 1) * rowsPerGoroutine
-		if i == numGoroutines-1 {
-			endY = c.ModelHeight
-		}
-
-		wg.Add(1)
-
-		go func(startY, endY int) {
-			defer wg.Done()
-
-			var pixelColor color.Color
-			var r, g, b uint32
-
-			for y := startY; y < endY; y++ {
-				for x := 0; x < c.ModelWidth; x++ {
-					pixelColor = paddedImage.At(x, y)
-					r, g, b, _ = pixelColor.RGBA()
-
-					redIdx := y*c.ModelWidth + x
-					greenIdx := redIdx + c.ModelWidth*c.ModelHeight
-					blueIdx := greenIdx + c.ModelWidth*c.ModelHeight
-
-					inputArray[redIdx] = float32(r/257) / 255.0
-					inputArray[greenIdx] = float32(g/257) / 255.0
-					inputArray[blueIdx] = float32(b/257) / 255.0
-				}
-			}
-		}(startY, endY)
-	}
-    */
-
 	// Wait for all goroutines to complete
 	wg.Wait()
 
@@ -651,59 +514,6 @@ func processOutput(output []float32, imgWidth, imgHeight int64, isYolo26 bool) [
 
 	return result
 }
-/*
-func processOutput(output []float32, imgWidth, imgHeight int64) []Object {
-	objects := []Object{}
-
-	for idx := 0; idx < 8400; idx++ {
-		classID, probability := 0, float32(0.0)
-		for col := 0; col < 80; col++ {
-			currentProb := output[8400*(col+4)+idx]
-			if currentProb > probability {
-				probability = currentProb
-				classID = col
-            }
-		}
-
-		if probability < 0.5 {
-			continue
-		}
-
-		label := Yolo_classes[classID]
-
-		xc, yc, w, h := output[idx], output[8400+idx], output[2*8400+idx], output[3*8400+idx]
-		x1 := (xc - w/2) / 640 * float32(imgWidth)
-		y1 := (yc - h/2) / 640 * float32(imgHeight)
-		x2 := (xc + w/2) / 640 * float32(imgWidth)
-		y2 := (yc + h/2) / 640 * float32(imgHeight)
-
-		objects = append(objects, Object{ClassName: label, ClassID: classID, Confidence: probability, X1: x1, Y1: y1, X2: x2, Y2: y2})
-	}
-
-	// Sort the objects by confidence
-	sort.Slice(objects, func(i, j int) bool {
-		return objects[i].Confidence > objects[j].Confidence
-	})
-
-	// Define a slice to hold the final result
-	result := []Object{}
-
-	// Iterate through sorted objects, removing overlaps
-	for len(objects) > 0 {
-		firstObject := objects[0]
-		result = append(result, firstObject)
-		tmp := []Object{}
-		for _, object := range objects[1:] { // Skip the first object
-			if iou(firstObject, object) < 0.7 {
-				tmp = append(tmp, object)
-			}
-		}
-		objects = tmp
-	}
-
-	return result
-}
-*/
 
 func iou(box1, box2 Object) float64 {
 	intersectArea := intersection(box1, box2)
@@ -778,194 +588,7 @@ var Yolo_classes = []string{
 	"clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush",
 }
 
-/*
-// Change the first argument from 'data []byte' to 'embedFS embed.FS'
-func extractLibs(embedFS embed.FS, tempBasePath string) (string, error) {
-	//fmt.Println("[DEBUG] === Starting extractLibs ===")
-	
-	tempDir := filepath.Join(tempBasePath, "objectPredictLibs.6171c35bdc")
-	//fmt.Printf("[DEBUG] Host Target Temp Directory: %s\n", tempDir)
-
-	if err := os.RemoveAll(tempDir); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(tempDir, os.ModePerm); err != nil {
-		return "", err
-	}
-
-	var walkDir func(fs.FS, string, string) error
-	walkDir = func(fsys fs.FS, path string, currentTempDir string) error {
-		//fmt.Printf("[DEBUG] Reading Embedded Virtual Folder: \"%s\"\n", path)
-		dir, err := fs.ReadDir(fsys, path)
-		if err != nil {
-			fmt.Printf("[DEBUG] ❌ Error reading virtual folder \"%s\": %v\n", path, err)
-			return err
-		}
-
-		// If the directory is completely empty, let us know
-		if len(dir) == 0 {
-			fmt.Printf("[DEBUG] ⚠️ Virtual folder \"%s\" is completely EMPTY inside the binary!\n", path)
-		}
-
-		for _, entry := range dir {
-			entryName := entry.Name()
-			
-			var sourcePath string
-			if path == "." {
-				sourcePath = entryName
-			} else {
-				sourcePath = path + "/" + entryName
-			}
-			destPath := filepath.Join(currentTempDir, entryName)
-
-			if entry.IsDir() {
-				//fmt.Printf("[DEBUG] 📂 Found Virtual Directory: \"%s\" -> Creating Host Path: %s\n", sourcePath, destPath)
-				if err := os.MkdirAll(destPath, os.ModePerm); err != nil {
-					return err
-				}
-				if err := walkDir(fsys, sourcePath, destPath); err != nil {
-					return err
-				}
-			} else {
-				//fmt.Printf("[DEBUG] 📄 Found Virtual File: \"%s\"\n", sourcePath)
-				//fmt.Printf("[DEBUG] 💾 Attempting to Write to Host Disk: %s\n", destPath)
-				
-				err := func() error {
-					srcFile, err := fsys.Open(sourcePath)
-					if err != nil {
-						fmt.Printf("[DEBUG]   ❌ fsys.Open failed for \"%s\": %v\n", sourcePath, err)
-						return err
-					}
-					defer srcFile.Close()
-
-					destFile, err := os.Create(destPath)
-					if err != nil {
-						fmt.Printf("[DEBUG]   ❌ os.Create failed for Host Path \"%s\": %v\n", destPath, err)
-						return err
-					}
-					defer destFile.Close()
-
-					// copiedBytes, err := io.Copy(destFile, srcFile)
-                    _, err = io.Copy(destFile, srcFile)
-					if err != nil {
-						fmt.Printf("[DEBUG]   ❌ io.Copy failed writing to \"%s\": %v\n", destPath, err)
-						return err
-					}
-					//fmt.Printf("[DEBUG]   ✅ Successfully wrote file! (Size: %d bytes)\n", copiedBytes)
-					return nil
-				}()
-				if err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	// Trigger the extraction walk from the virtual root
-	if err := walkDir(embedFS, ".", tempDir); err != nil {
-		return "", err
-	}
-
-	//fmt.Println("[DEBUG] === extractLibs Completed Without Crashing ===")
-	return tempDir, nil
-}
-*/
-
-/*
-func extractModels(embedFS embed.FS, tempBasePath string) (string, error) {
-	// Remove if exists and recreate a dir named objectPredictModels.a30da82de8eae8 in tempBasePath
-	tempDir := filepath.Join(tempBasePath, "objectPredictModels.a30da82de8eae8")
-	if err := os.RemoveAll(tempDir); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(tempDir, os.ModePerm); err != nil {
-		return "", err
-	}
-
-	// Recursive function to extract files and directories
-	var walkDir func(fs.FS, string, string) error
-	walkDir = func(fsys fs.FS, path string, currentTempDir string) error {
-		dir, err := fs.ReadDir(fsys, path)
-		if err != nil {
-			return err
-		}
-
-		for _, entry := range dir {
-			entryName := entry.Name()
-			
-			// ⚡ FIX: Force forward slashes for the internal Go virtual FS mapping string
-			var sourcePath string
-			if path == "." || path == "" {
-				sourcePath = entryName
-			} else {
-				sourcePath = path + "/" + entryName
-			}
-			
-			// Keep cross-platform filepath.Join for your physical host disk path
-			destPath := filepath.Join(currentTempDir, entryName)
-
-			if entry.IsDir() {
-				if err := os.MkdirAll(destPath, os.ModePerm); err != nil {
-					return err
-				}
-				if err := walkDir(fsys, sourcePath, destPath); err != nil {
-					return err
-				}
-			} else {
-				// Wrapped file operations inside an anonymous function block 
-				// to ensure 'defer' releases file descriptors instantly on each loop iteration.
-				err := func() error {
-					srcFile, err := fsys.Open(sourcePath)
-					if err != nil {
-						return err
-					}
-					defer srcFile.Close()
-
-					destFile, err := os.Create(destPath)
-					if err != nil {
-						return err
-					}
-					defer destFile.Close()
-
-					if _, err := io.Copy(destFile, srcFile); err != nil {
-						return err
-					}
-					return nil
-				}()
-				if err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-
-	if err := walkDir(embedFS, ".", tempDir); err != nil {
-		return "", err
-	}
-
-	return tempDir, nil
-}
-*/
-
 func (c *Client) Close() {
-    /*
-	// Cleanup temp dir
-	if c.LibExtractPath != "" {
-		if err := os.RemoveAll(c.LibExtractPath); err != nil {
-			fmt.Println("Warning: error removing LibExtractPath:", err)
-		}
-	}
-
-	// Cleanup temp dir for model
-	if c.ModelBasePath != "" {
-		if err := os.RemoveAll(c.ModelBasePath); err != nil {
-			fmt.Println("Warning: error removing ModelBasePath:", err)
-		}
-	}
-    */
-
 	c.RuntimeSession.Session.Destroy() // Cleanup session
 	c.RuntimeSession.Input.Destroy()   // Cleanup input
 	c.RuntimeSession.Output.Destroy()  // Cleanup output
