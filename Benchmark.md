@@ -10,7 +10,7 @@ This document compares object detection inference latency across **CPU**, **Open
 * **RAM:** 16.0 GB
 * **Integrated GPU:** Intel® Iris® Xe Graphics (tested via OpenVINO `AUTO:GPU,CPU`, `FP32` precision with `ov_cache`)
 * **Discrete GPU:** NVIDIA T500 (4 GB VRAM, connected over Thunderbolt port replicator; tested via CUDA 12 / cuDNN 9 and DirectML)
-* **OS:** Windows 11 (x64)
+* **OS:** Windows 11 (x64) Pro 26H2 (OS build: 26300.9974)
 * **Methodology:** Each model runs in an isolated process with **1 warm-up pass** followed by **50 timed inference iterations** (`640x640` input resolution). All numbers below are in milliseconds (**ms**; lower is better).
 
 ---
