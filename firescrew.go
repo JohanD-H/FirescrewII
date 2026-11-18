@@ -174,6 +174,7 @@ type RuntimeConfig struct {
 	CodecName             string
 	LastDispatchedEventID string
 	ActiveEventDispatched bool
+    TotalStreamRestarts   int
 }
 
 type IgnoreAreaClass struct {
@@ -585,6 +586,7 @@ func readConfig(path string) Config {
 	}
 
 	runtimeConfig.TextFont = font
+    runtimeConfig.TotalStreamRestarts = 0
 
 	// Check if pushover tokens are provided if enabled
 	if config.Notifications.EnablePushoverAlerts {
@@ -1303,6 +1305,7 @@ func startRTSPWorkers(frameChannel chan FrameMsg) {
 			)
 			time.Sleep(5 * time.Second)
 			Log("warning", "Restarting HI RTSP feed")
+            runtimeConfig.TotalStreamRestarts++
 		}
 	}()
 
@@ -1314,6 +1317,7 @@ func startRTSPWorkers(frameChannel chan FrameMsg) {
 			}
 			time.Sleep(5 * time.Second)
 			Log("warning", "Restarting LO RTSP feed")
+            runtimeConfig.TotalStreamRestarts++
 		}
 	}()
 }
@@ -2352,7 +2356,7 @@ func calcInferenceStats(predict []Prediction) {
 	       InferenceMax: statsFinal.Max,
 	       Ceiling:      1000 / everyNthFrame,
         })
-		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms", statsFinal.Avg, statsFinal.Min, statsFinal.Max))
+		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
 
 		// Clear inferenceTimingLog
 		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)

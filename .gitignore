@@ -2,7 +2,9 @@
 .DS_Store
 .vscode/
 docker/
+extras
 lib/
+legacy
 models*/
 rec
 sounds
@@ -15,6 +17,6 @@ demoStream/samples/test*
 firescrew
 config.json
 my_firescrew_changes.txt
-build*
+build-firescrew.sh
 build-firescrew-wsl.txt
 Thumbs.db
