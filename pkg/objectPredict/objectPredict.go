@@ -263,6 +263,11 @@ func (c *Client) initSession() (ModelSession, error) {
 
 	case c.EnableOpenVINO:
 		ovDevice := "AUTO:GPU,CPU"
+        if runtime.GOOS == "linux" {
+			if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+				ovDevice = "CPU"
+			}
+		}
 		if c.OnnxGPUDeviceID == -2 {
 			ovDevice = "CPU"
 		} else if c.OnnxGPUDeviceID >= 0 {

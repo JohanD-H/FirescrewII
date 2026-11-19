@@ -4,18 +4,24 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
-## Test Environment
+## Methodology
+
+* Each model runs in an isolated process with **1 warm-up pass** followed by **50 timed inference iterations** (`640x640` input resolution).
+* All numbers below are in milliseconds (**ms**; lower is better).
+
+---
+
+## Benchmark 1: Modern Laptop + Thunderbolt eGPU (Windows 11)
+
+### Test Environment
 
 * **CPU:** 11th Gen Intel® Core™ i7-1185G7 (4 cores / 8 threads)
 * **RAM:** 16.0 GB
 * **Integrated GPU:** Intel® Iris® Xe Graphics (tested via OpenVINO `AUTO:GPU,CPU`, `FP32` precision with `ov_cache`)
 * **Discrete GPU:** NVIDIA T500 (4 GB VRAM, connected over Thunderbolt port replicator; tested via CUDA 12 / cuDNN 9 and DirectML)
-* **OS:** Windows 11 (x64) Pro 26H2 (OS build: 26300.9974)
-* **Methodology:** Each model runs in an isolated process with **1 warm-up pass** followed by **50 timed inference iterations** (`640x640` input resolution). All numbers below are in milliseconds (**ms**; lower is better).
+* **OS:** Windows 11 (x64)
 
----
-
-## Summary Results (50-Run Average Latency)
+### Summary Results (50-Run Average Latency)
 
 | Model Family | Size | CPU (`Avg`) | OpenVINO Iris Xe (`Avg`) | CUDA T500 (`Avg`) | DirectML T500 (`Avg`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -35,11 +41,9 @@ This document compares object detection inference latency across **CPU**, **Open
 | | `l` | 305.69 ms | 178.84 ms | 120.18 ms | **73.00 ms** |
 | | `x` | 644.26 ms | 416.89 ms | 153.84 ms | **134.68 ms** |
 
----
+### Detailed Breakdown (`Avg` / `Min` / `P90` in ms)
 
-## Detailed Breakdown (`Avg` / `Min` / `P90` in ms)
-
-### YOLOv8 (`models.v8`)
+#### YOLOv8 (`models.v8`)
 
 | Model | CPU (`Avg` / `Min` / `P90`) | OpenVINO (`Avg` / `Min` / `P90`) | CUDA (`Avg` / `Min` / `P90`) | DirectML (`Avg` / `Min` / `P90`) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -49,7 +53,7 @@ This document compares object detection inference latency across **CPU**, **Open
 | `yolov8l.onnx` | 571.22 / 403.76 / 795.85 | 179.09 / 173.42 / 183.96 | 159.67 / 157.75 / 160.74 | **100.68 / 96.72 / 102.35** |
 | `yolov8x.onnx` | 932.66 / 783.62 / 1241.98 | 341.84 / 304.47 / 365.76 | 238.37 / 236.28 / 239.37 | **153.90 / 151.38 / 155.88** |
 
-### YOLO11 (`models.v11`)
+#### YOLO11 (`models.v11`)
 
 | Model | CPU (`Avg` / `Min` / `P90`) | OpenVINO (`Avg` / `Min` / `P90`) | CUDA (`Avg` / `Min` / `P90`) | DirectML (`Avg` / `Min` / `P90`) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -59,7 +63,7 @@ This document compares object detection inference latency across **CPU**, **Open
 | `yolo11l_640.onnx` | 420.40 / 326.11 / 443.61 | 134.97 / 129.47 / 138.95 | 122.05 / 121.04 / 123.04 | **74.71 / 72.22 / 76.29** |
 | `yolo11x_640.onnx` | 730.61 / 644.99 / 886.47 | 326.19 / 302.63 / 353.26 | 155.62 / 154.02 / 156.83 | **135.53 / 131.72 / 137.35** |
 
-### YOLO26 (`models.v26`)
+#### YOLO26 (`models.v26`)
 
 | Model | CPU (`Avg` / `Min` / `P90`) | OpenVINO (`Avg` / `Min` / `P90`) | CUDA (`Avg` / `Min` / `P90`) | DirectML (`Avg` / `Min` / `P90`) |
 | :--- | :---: | :---: | :---: | :---: |
@@ -71,15 +75,42 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
-## Key Takeaways & Recommendations
+## Benchmark 2: Legacy Dual-Core CPU Baseline (Ubuntu 26.04.1 LTS)
 
-1. **Best Model Size for Live NVR Streams (`n` vs `s` vs `m+`):**
+### Test Environment
+
+* **CPU:** Intel® Celeron® B820 @ 1.70 GHz (2 cores / 2 threads, Sandy Bridge, SSE4.2 — no AVX/AVX2)
+* **RAM:** 4.0 GiB
+* **Integrated GPU:** Intel® HD Graphics 2000 (SNB GT1 — legacy OpenGL 3.1 only; unsupported by OpenVINO)
+* **OS:** Ubuntu 26.04.1 LTS (x86_64)
+* **Backend:** Native Go ONNX Runtime CPU (`lib/linux_amd64_cpu`)
+
+### Summary & Detailed Results (50-Run CPU Latency)
+
+| Model Size | YOLOv8 CPU (`Avg` / `Min` / `P90`) | YOLO11 CPU (`Avg` / `Min` / `P90`) | YOLO26 CPU (`Avg` / `Min` / `P90`) | Speedup (`v8` → `v26`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`n` (Nano)** | 884.19 / 865.54 / 902.89 ms | 731.21 / 709.55 / 747.33 ms | **630.32 / 611.27 / 646.34 ms** | **~29% faster** |
+| **`s` (Small)** | 2,545.82 / 2,529.77 / 2,567.19 ms | 2,047.97 / 2,028.04 / 2,070.40 ms | **1,990.53 / 1,971.11 / 2,009.34 ms** | **~22% faster** |
+| **`m` (Medium)** | 6,701.82 / 6,679.65 / 6,715.90 ms | **6,082.57 / 6,054.54 / 6,101.10 ms** | 6,098.20 / 6,069.01 / 6,122.65 ms | ~9% faster |
+| **`l` (Large)** | 13,842.43 / 13,758.85 / 13,962.47 ms | 7,736.28 / 7,709.77 / 7,756.05 ms | **7,718.14 / 7,697.04 / 7,743.26 ms** | **~44% faster** |
+| **`x` (Extra-Large)** | 21,236.34 / 21,197.71 / 21,260.40 ms | 16,876.93 / 16,832.75 / 16,895.71 ms | **16,793.54 / 16,758.42 / 16,822.58 ms** | **~21% faster** |
+
+---
+
+## Key Takeaways & Hardware Recommendations
+
+1. **Choosing the Right Model Size (`n` vs `s` vs `m+`):**
    * Most IP camera sub-streams run at **10–15 FPS** (`66–100 ms` frame budget) at `640x480` or `640x360`.
    * **`s` models (`yolo26s`, `yolo11s`, `yolov8s`)** offer the best balance of detection accuracy and real-time throughput (**31–56 ms** on GPU/iGPU), comfortably keeping up with live motion without dropping frames.
-   * **`n` models (`yolo26n`, `yolo11n`)** are ideal for **CPU-only systems** (`44–55 ms`) or high-camera-count setups.
-2. **OpenVINO on Integrated Intel Graphics (`AUTO:GPU,CPU`):**
+   * **`n` models (`yolo26n`, `yolo11n`)** are the clear choice for **CPU-only systems** (`44–55 ms` on modern Core CPUs; `~630 ms` on legacy dual-core Celerons).
+2. **OpenVINO on Intel Integrated Graphics (`AUTO:GPU,CPU`):**
+   * Requires **6th Gen Intel Core (Skylake) or newer** with AVX2 + OpenCL/Level-Zero support.
    * Delivers a **2x–4x speedup over CPU** on built-in Iris Xe / UHD graphics with ~14% iGPU load and minimal power draw—ideal for 24/7 Intel mini-PCs/NUCs on Windows or Linux without requiring a discrete GPU.
    * Enable `"onnxEnableOpenVINO": true` with `"onnxGPUDeviceId": -1` (prioritizes Intel GPU and falls back to CPU automatically).
 3. **DirectML vs. CUDA on Windows:**
-   * DirectML provides zero-dependency GPU acceleration across NVIDIA, AMD, and Intel GPUs on Windows and edged out CUDA in this test due to lower PCIe-over-Thunderbolt synchronization overhead.
+   * DirectML provides zero-dependency GPU acceleration across NVIDIA, AMD, and Intel GPUs on Windows and edged out CUDA in Benchmark 1 due to lower PCIe-over-Thunderbolt synchronization overhead.
    * Direct-slot PCIe desktop NVIDIA GPUs will typically see even lower CUDA latencies than the Thunderbolt-attached T500 tested here.
+4. **Optimizing Legacy / Low-Power Hardware (e.g., Celeron B820):**
+   * Use standard **ONNX Runtime CPU** (`"onnxEnableOpenVINO": false`) with **`yolo26n.onnx`**, which is ~29% faster than `yolov8n.onnx` on non-AVX2 CPUs and runs reliably in under 4 GiB RAM.
+   * Set `"everyNthFrame": 5` (or `10`) and configure `"pixelMotionAreaThreshold"` so inference only runs when actual pixel motion occurs.
+   * Alternatively, use `"networkObjectDetectServer"` to keep RTSP recording and the WebUI on the low-wattage machine while offloading AI inference over the LAN to a faster GPU host.
