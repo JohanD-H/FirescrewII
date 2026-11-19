@@ -109,6 +109,7 @@ type Config struct {
 		EmbeddedObjectScript      string   `json:"EmbeddedObjectScript"`
         OnnxScriptModel           string   `json:"onnxScriptModel"`
         OnnxEnableOpenVINO        bool     `json:"onnxEnableOpenVINO"`
+        OnnxEnableWebGPU          bool     `json:"onnxEnableWebGPU"`
 		PythonPath                string   `json:"pythonPath"`
 		ConfidenceMinThreshold    float64  `json:"confidenceMinThreshold"`
 		LookForClasses            []string `json:"lookForClasses"`
@@ -542,6 +543,7 @@ func readConfig(path string) Config {
 	Log("info", fmt.Sprintf("Motion OnnxEnableCuda: %s", withDetail(config.Motion.OnnxEnableCuda, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
 	Log("info", fmt.Sprintf("Motion OnnxEnableDirectML: %s", withDetail(config.Motion.OnnxEnableDirectML, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
 	Log("info", fmt.Sprintf("Motion OnnxEnableOpenVINO: %s", withDetail(config.Motion.OnnxEnableOpenVINO, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
+    Log("info", fmt.Sprintf("Motion OnnxEnableWebGPU: %s", withDetail(config.Motion.OnnxEnableWebGPU, fmt.Sprintf("Device ID: %d", config.Motion.OnnxGPUDeviceID))))
 	if config.Motion.OnnxModel == "" {
 		Log("info", fmt.Sprintf("Motion OnnxScriptModel: %s", withDetail(config.Motion.OnnxScriptModel, fmt.Sprintf("Script: %s", config.Motion.EmbeddedObjectScript))))
 		if config.Motion.PythonPath != "" {
@@ -2073,16 +2075,18 @@ func startObjectDetector(scriptPath string) {
 
 		deviceID = globalConfig.Motion.OnnxGPUDeviceID
 		if globalConfig.Motion.OnnxEnableCuda {
-			deviceBackend = "cuda"
-		} else if globalConfig.Motion.OnnxEnableDirectML && runtime.GOOS == "windows" {
-			deviceBackend = "dml"
-		} else if globalConfig.Motion.OnnxEnableOpenVINO {
-			deviceBackend = "openvino"
-		} else if globalConfig.Motion.OnnxEnableCoreMl && runtime.GOOS == "darwin" {
-			deviceBackend = "mps"
-		}
+            deviceBackend = "cuda"
+        } else if globalConfig.Motion.OnnxEnableDirectML {
+            deviceBackend = "dml"
+        } else if globalConfig.Motion.OnnxEnableOpenVINO {
+            deviceBackend = "openvino"
+        } else if globalConfig.Motion.OnnxEnableWebGPU {
+            deviceBackend = "webgpu"
+        } else if globalConfig.Motion.OnnxEnableCoreMl {
+            deviceBackend = "mps"
+        }
 
-				listenHost, listenPort, err := net.SplitHostPort(globalConfig.Motion.NetworkObjectDetectServer)
+		listenHost, listenPort, err := net.SplitHostPort(globalConfig.Motion.NetworkObjectDetectServer)
 		if err != nil || listenPort == "" {
 			listenHost = "0.0.0.0"
 			listenPort = "8555"

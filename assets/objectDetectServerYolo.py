@@ -21,8 +21,7 @@ LOG_LEVELS = {
 
 parser = argparse.ArgumentParser(description="YOLO TCP Inference Server")
 parser.add_argument("--model", type=str, default="yolo26n.onnx", help="Model weights (.pt or .onnx)")
-parser.add_argument("--device", type=str, default="cpu", help="Backend: cpu, cuda, dml, openvino, mps")
-parser.add_argument("--device-id", type=int, default=0, help="Device index (-2=CPU, -1=AUTO, 0+=GPU)")
+parser.add_argument("--device", type=str, default="cpu", help="Backend: cpu, cuda, dml, openvino, mps, webgpu")
 parser.add_argument("--log-level", type=str, default="info", help="Log threshold: error, warning, event, notice, info, debug")
 parser.add_argument("--host", type=str, default="0.0.0.0", help="TCP bind address (default: 0.0.0.0)")
 parser.add_argument("--port", type=int, default=8555, help="TCP bind port (default: 8555)")
@@ -85,7 +84,10 @@ def configure_ort_provider(provider_name: str, provider_options=None):
 if args.device == "dml":
     configure_ort_provider("DmlExecutionProvider", {"device_id": args.device_id})
 elif args.device == "openvino":
-    ov_device = "CPU" if args.device_id == -2 else ("AUTO:GPU,CPU" if args.device_id < 0 else f"GPU.{args.device_id}")
+    if sys.platform.startswith("linux") and not os.path.exists("/dev/dri/renderD128") and args.device_id == -1:
+        ov_device = "CPU"
+    else:
+        ov_device = "CPU" if args.device_id == -2 else ("AUTO:GPU,CPU" if args.device_id < 0 else f"GPU.{args.device_id}")
     ov_cache = os.path.join(os.path.dirname(os.path.abspath(args.model)), "ov_cache")
     os.makedirs(ov_cache, exist_ok=True)
     configure_ort_provider("OpenVINOExecutionProvider", {
@@ -95,6 +97,9 @@ elif args.device == "openvino":
     })
 elif args.device == "mps" and is_onnx:
     configure_ort_provider("CoreMLExecutionProvider")
+elif args.device == "webgpu":
+    opts = {"deviceId": str(args.device_id)} if args.device_id >= 0 else {}
+    configure_ort_provider("WebGpuExecutionProvider", opts)
 else:
     log("info", f"Using device: {target_device}")
 

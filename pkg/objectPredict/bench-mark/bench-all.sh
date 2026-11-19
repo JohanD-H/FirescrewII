@@ -3,14 +3,15 @@ set -u
 
 RUNS=${1:-50}
 IMAGE=${2:-"./a.jpg"}
-LIB_DIR=${3:-"../../../lib"}
-OUTFILE=${4:-"../..../bench_results.csv"}
+WEBGPUSCRIPT=${3:-"./bench_webgpu.py"}
+LIB_DIR=${4:-"../../../lib"}
+OUTFILE=${5:-"../..../bench_results.csv"}
 MODEL_DIRS=("../../../models.v8" "../../../models.v11" "../../../models.v26")
 
 echo "[*] Building Linux benchmark binary..."
 CGO_ENABLED=1 go build -o bench . || { echo "Build failed"; exit 1; }
 
-BACKENDS=("cpu:0" "openvino:-1" "cuda:0")
+BACKENDS=("cpu:0" "openvino:-1" "cuda:0" "WebGPU:-1")
 
 for dir in "${MODEL_DIRS[@]}"; do
     if [ ! -d "$dir" ]; then
@@ -47,6 +48,14 @@ for dir in "${MODEL_DIRS[@]}"; do
                         -models-dir "$dir" -model "$model_name" -lib-dir "$LIB_DIR" \
                         -image "$IMAGE" -runs "$RUNS" -out-file "$OUTFILE"
                     ;;
+                webgpu)
+                    python3 ./bench_webgpu.py \
+                      --models-dir "$dir" \
+                      --model "$mode_name" \
+                      --image "$IMAGE" \ 
+                      --runs "$RUNS" \
+                      --out-file "OUTFILE"
+                    ;;
                 *)
                     ./bench \
                         -backend "$backend" -device-id "$device_id" \
@@ -55,7 +64,7 @@ for dir in "${MODEL_DIRS[@]}"; do
                     ;;
             esac
         done
-    done
+   done
 done
 
 echo ""
