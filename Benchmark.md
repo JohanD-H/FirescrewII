@@ -11,7 +11,7 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
-## Benchmark 1: Modern Laptop + Thunderbolt eGPU (Windows 11 Pro 26H2)
+## Benchmark 1: Modern Intel Laptop + Thunderbolt eGPU (Windows 11 Pro 26H2)
 
 ### Test Environment
 
@@ -75,7 +75,38 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
-## Benchmark 2: Legacy Dual-Core CPU Baseline (Ubuntu 26.04.1 LTS)
+## Benchmark 2: AMD APU Laptop (Windows 11 Pro 26H2)
+
+### Test Environment
+
+* **CPU:** AMD FX-9800P RADEON R7, 12 COMPUTE CORES 4C+8G @ 2.70 GHz (Excavator, 4 cores)
+* **RAM:** 16.0 GB
+* **Integrated GPU:** AMD Radeon™ R7 Graphics (486 MB dedicated, GCN 3rd Gen; tested via DirectML and WebGPU `deviceId: 0`)
+* **OS:** Windows 11 Pro 26H2 (Build 26300.9974, x64)
+
+### Summary & Detailed Results (50-Run Latency)
+
+| Model Family | Size | CPU (`Avg` / `Min` / `P90`) | WebGPU Radeon R7 (`Avg` / `Min` / `P90`) | DirectML Radeon R7 (`Avg` / `Min` / `P90`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **YOLOv8** | `n` | 308.67 / 290.89 / 349.21 ms | 107.73 / 105.00 / 109.09 ms | **99.59 / 91.25 / 108.73 ms** |
+| | `s` | 795.14 / 767.49 / 847.21 ms | 243.86 / 237.41 / 247.55 ms | **162.21 / 153.18 / 168.36 ms** |
+| | `m` | 1,877.40 / 1,803.89 / 1,935.28 ms | 591.27 / 582.19 / 597.51 ms | **310.96 / 297.32 / 319.34 ms** |
+| | `l` | 3,359.31 / 3,252.15 / 3,468.81 ms | 1,123.85 / 1,114.17 / 1,133.18 ms | **516.80 / 502.07 / 522.45 ms** |
+| | `x` | 5,716.50 / 5,483.56 / 5,865.37 ms | 1,861.61 / 1,795.59 / 1,897.56 ms | **761.69 / 730.22 / 771.40 ms** |
+| **YOLO11** | `n` | 292.62 / 275.59 / 315.48 ms | **93.89 / 91.17 / 95.71 ms** | 111.06 / 89.64 / 118.51 ms |
+| | `s` | 751.78 / 722.84 / 795.97 ms | 203.79 / 200.06 / 206.81 ms | **181.51 / 172.81 / 188.31 ms** |
+| | `m` | 2,186.84 / 2,133.72 / 2,243.39 ms | 548.43 / 511.18 / 588.48 ms | **410.87 / 397.09 / 417.20 ms** |
+| | `l` | 2,712.57 / 2,647.14 / 2,757.04 ms | 693.03 / 653.53 / 733.60 ms | **475.37 / 460.14 / 483.82 ms** |
+| | `x` | 5,839.55 / 5,701.01 / 5,944.54 ms | 1,506.18 / 1,380.37 / 1,583.91 ms | **923.35 / 906.27 / 937.50 ms** |
+| **YOLO26** | `n` | 261.59 / 231.85 / 284.78 ms | **97.27 / 92.95 / 99.92 ms** | 107.35 / 88.97 / 117.11 ms |
+| | `s` | 738.78 / 700.65 / 776.91 ms | 216.14 / 208.01 / 224.09 ms | **181.72 / 173.21 / 188.39 ms** |
+| | `m` | 2,166.89 / 2,114.58 / 2,224.01 ms | 554.65 / 524.75 / 601.73 ms | **410.18 / 395.49 / 418.44 ms** |
+| | `l` | 2,693.51 / 2,626.60 / 2,752.17 ms | 688.03 / 651.16 / 723.95 ms | **473.36 / 455.19 / 478.21 ms** |
+| | `x` | 5,810.42 / 5,673.93 / 5,892.34 ms | 1,489.10 / 1,381.66 / 1,546.56 ms | **964.03 / 877.30 / 957.49 ms** |
+
+---
+
+## Benchmark 3: Legacy Dual-Core CPU Baseline (Ubuntu 26.04.1 LTS)
 
 ### Test Environment
 
@@ -101,16 +132,15 @@ This document compares object detection inference latency across **CPU**, **Open
 
 1. **Choosing the Right Model Size (`n` vs `s` vs `m+`):**
    * Most IP camera sub-streams run at **10–15 FPS** (`66–100 ms` frame budget) at `640x480` or `640x360`.
-   * **`s` models (`yolo26s`, `yolo11s`, `yolov8s`)** offer the best balance of detection accuracy and real-time throughput (**31–56 ms** on GPU/iGPU), comfortably keeping up with live motion without dropping frames.
-   * **`n` models (`yolo26n`, `yolo11n`)** are the clear choice for **CPU-only systems** (`44–55 ms` on modern Core CPUs; `~630 ms` on legacy dual-core Celerons).
+   * **`s` models (`yolo26s`, `yolo11s`, `yolov8s`)** offer the best balance of detection accuracy and real-time throughput (**31–56 ms** on modern GPU/iGPU), comfortably keeping up with live motion without dropping frames.
+   * **`n` models (`yolo26n`, `yolo11n`)** are the clear choice for **CPU-only systems** (`44–55 ms` on modern Core CPUs) and **older integrated GPUs** (`93–107 ms` on AMD Radeon R7 via WebGPU/DirectML).
 2. **OpenVINO on Intel Integrated Graphics (`AUTO:GPU,CPU`):**
    * Requires **6th Gen Intel Core (Skylake) or newer** with AVX2 + OpenCL/Level-Zero support.
    * Delivers a **2x–4x speedup over CPU** on built-in Iris Xe / UHD graphics with ~14% iGPU load and minimal power draw—ideal for 24/7 Intel mini-PCs/NUCs on Windows or Linux without requiring a discrete GPU.
    * Enable `"onnxEnableOpenVINO": true` with `"onnxGPUDeviceId": -1` (prioritizes Intel GPU and falls back to CPU automatically).
-3. **DirectML, CUDA, and WebGPU on Discrete GPUs:**
-   * **DirectML** provides zero-dependency GPU acceleration across NVIDIA, AMD, and Intel GPUs in native Go on Windows and achieved the lowest overall latency here due to minimal PCIe-over-Thunderbolt synchronization overhead.
-   * **WebGPU** (via `onnxruntime-webgpu` in Python script mode) matches DirectML and CUDA on Nano models (**20.03–22.59 ms**) and provides cross-vendor Vulkan GPU acceleration on Linux systems (such as AMD Radeon GPUs) without requiring CUDA or ROCm.
-   * Direct-slot PCIe desktop NVIDIA GPUs will typically see even lower CUDA latencies than the Thunderbolt-attached T500 tested here.
+3. **AMD APUs & Cross-Vendor GPUs (DirectML & WebGPU):**
+   * On AMD APUs like the **FX-9800P / Radeon R7**, **DirectML** (native Go on Windows) and **WebGPU** (Python script mode via `onnxruntime-webgpu`) turn an unusable `261–308 ms` CPU workload into a responsive **~94–107 ms** (~10 FPS) real-time detector on Nano models—a **2.7x–3.1x speedup**, scaling up to **6x–7.5x faster** on larger models.
+   * On **Linux with AMD Radeon graphics**, WebGPU dispatches through Mesa Vulkan (`RADV`), providing GPU acceleration without needing CUDA or ROCm.
 4. **Optimizing Legacy / Low-Power Hardware (e.g., Celeron B820):**
    * Use standard **ONNX Runtime CPU** (`"onnxEnableOpenVINO": false`) with **`yolo26n.onnx`**, which is ~29% faster than `yolov8n.onnx` on non-AVX2 CPUs and runs reliably in under 4 GiB RAM.
    * Set `"everyNthFrame": 5` (or `10`) and configure `"pixelMotionAreaThreshold"` so inference only runs when actual pixel motion occurs.

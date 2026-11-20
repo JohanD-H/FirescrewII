@@ -5,7 +5,7 @@ RUNS=${1:-1}
 IMAGE=${2:-"./a.jpg"}
 WEBGPUSCRIPT=${3:-"./bench_webgpu.py"}
 LIB_DIR=${4:-"../../../lib"}
-OUTFILE=${5:-"../..../bench_results.csv"}
+OUTFILE=${5:-"../../../bench_results.csv"}
 MODEL_DIRS=("../../../models.v8" "../../../models.v11" "../../../models.v26")
 
 echo "[*] Building Linux benchmark binary..."

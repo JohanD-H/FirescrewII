@@ -14,19 +14,17 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-#
-#$Backends = @(
-#    @{ Name = "cpu";      DeviceID = 0 },
-#    @{ Name = "dml";      DeviceID = 1 },  # Discrete GPU (e.g. NVIDIA T500)
-#    @{ Name = "openvino"; DeviceID = -1 }, # AUTO:GPU,CPU (Intel iGPU priority)
-#    @{ Name = "cuda";     DeviceID = 0 },
-#    @{ Name = "webgpu";   DeviceID = -1 }
-#)
-# 
 $Backends = @(
-    @{ Name = "webgpu";   DeviceID = 1 }
+    @{ Name = "cpu";      DeviceID = 0 },
+    @{ Name = "dml";      DeviceID = 1 },  # Discrete GPU (e.g. NVIDIA T500)
+    @{ Name = "openvino"; DeviceID = -1 }, # AUTO:GPU,CPU (Intel iGPU priority)
+    @{ Name = "cuda";     DeviceID = 0 },
+    @{ Name = "webgpu";   DeviceID = -1 }
 )
-
+# 
+#$Backends = @(
+#    @{ Name = "webgpu";   DeviceID = 1 }
+#)
 
 foreach ($dir in $ModelDirs) {
     if (-not (Test-Path $dir)) {
