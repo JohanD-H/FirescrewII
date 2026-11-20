@@ -75,6 +75,8 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
+---
+
 ## Benchmark 2: AMD APU Laptop (Windows 11 Pro 26H2)
 
 ### Test Environment
@@ -106,25 +108,35 @@ This document compares object detection inference latency across **CPU**, **Open
 
 ---
 
-## Benchmark 3: Legacy Dual-Core CPU Baseline (Ubuntu 26.04.1 LTS)
+## Benchmark 3: Legacy Dual-Core CPU & Software Vulkan Fallback (Ubuntu 26.04.1 LTS)
 
 ### Test Environment
 
 * **CPU:** Intel® Celeron® B820 @ 1.70 GHz (2 cores / 2 threads, Sandy Bridge, SSE4.2 — no AVX/AVX2)
 * **RAM:** 4.0 GiB
-* **Integrated GPU:** Intel® HD Graphics 2000 (SNB GT1 — legacy OpenGL 3.1 only; unsupported by OpenVINO)
+* **Integrated GPU:** Intel® HD Graphics 2000 (SNB GT1 — legacy OpenGL 3.1 only; unsupported by OpenVINO and lacks hardware Vulkan/DX12)
 * **OS:** Ubuntu 26.04.1 LTS (x86_64)
-* **Backend:** Native Go ONNX Runtime CPU (`lib/linux_amd64_cpu`)
+* **Backends:** Native Go ONNX Runtime CPU (`lib/linux_amd64_cpu`) vs. WebGPU (`onnxruntime-webgpu` falling back to Mesa `llvmpipe` CPU software Vulkan emulation)
 
-### Summary & Detailed Results (50-Run CPU Latency)
+### Summary & Detailed Results (50-Run Latency)
 
-| Model Size | YOLOv8 CPU (`Avg` / `Min` / `P90`) | YOLO11 CPU (`Avg` / `Min` / `P90`) | YOLO26 CPU (`Avg` / `Min` / `P90`) | Speedup (`v8` → `v26`) |
+| Model Family | Size | Native CPU (`Avg` / `Min` / `P90`) | WebGPU Software Fallback (`Avg` / `Min` / `P90`) | Native CPU Advantage |
 | :--- | :---: | :---: | :---: | :---: |
-| **`n` (Nano)** | 884.19 / 865.54 / 902.89 ms | 731.21 / 709.55 / 747.33 ms | **630.32 / 611.27 / 646.34 ms** | **~29% faster** |
-| **`s` (Small)** | 2,545.82 / 2,529.77 / 2,567.19 ms | 2,047.97 / 2,028.04 / 2,070.40 ms | **1,990.53 / 1,971.11 / 2,009.34 ms** | **~22% faster** |
-| **`m` (Medium)** | 6,701.82 / 6,679.65 / 6,715.90 ms | **6,082.57 / 6,054.54 / 6,101.10 ms** | 6,098.20 / 6,069.01 / 6,122.65 ms | ~9% faster |
-| **`l` (Large)** | 13,842.43 / 13,758.85 / 13,962.47 ms | 7,736.28 / 7,709.77 / 7,756.05 ms | **7,718.14 / 7,697.04 / 7,743.26 ms** | **~44% faster** |
-| **`x` (Extra-Large)** | 21,236.34 / 21,197.71 / 21,260.40 ms | 16,876.93 / 16,832.75 / 16,895.71 ms | **16,793.54 / 16,758.42 / 16,822.58 ms** | **~21% faster** |
+| **YOLOv8** | `n` | **884.19 / 865.54 / 902.89 ms** | 7,664.10 / 7,565.90 / 7,737.16 ms | **8.7x faster** |
+| | `s` | **2,545.82 / 2,529.77 / 2,567.19 ms** | 19,590.35 / 19,419.52 / 19,753.40 ms | **7.7x faster** |
+| | `m` | **6,701.82 / 6,679.65 / 6,715.90 ms** | 52,533.46 / 52,215.85 / 52,726.14 ms | **7.8x faster** |
+| | `l` | **13,842.43 / 13,758.85 / 13,962.47 ms** | 103,579.64 / 102,892.85 / 103,565.89 ms | **7.5x faster** |
+| | `x` | **21,236.34 / 21,197.71 / 21,260.40 ms** | 165,423.68 / 164,627.89 / 165,553.14 ms | **7.8x faster** |
+| **YOLO11** | `n` | **731.21 / 709.55 / 747.33 ms** | 6,410.52 / 6,330.57 / 6,481.08 ms | **8.8x faster** |
+| | `s` | **2,047.97 / 2,028.04 / 2,070.40 ms** | 16,149.42 / 16,052.24 / 16,253.25 ms | **7.9x faster** |
+| | `m` | **6,082.57 / 6,054.54 / 6,101.10 ms** | 45,891.40 / 45,657.39 / 46,079.72 ms | **7.5x faster** |
+| | `l` | **7,736.28 / 7,709.77 / 7,756.05 ms** | 57,970.40 / 57,715.00 / 58,137.68 ms | **7.5x faster** |
+| | `x` | **16,876.93 / 16,832.75 / 16,895.71 ms** | 128,560.47 / 127,876.81 / 128,669.15 ms | **7.6x faster** |
+| **YOLO26** | `n` | **630.32 / 611.27 / 646.34 ms** | 5,930.17 / 5,831.40 / 6,014.69 ms | **9.4x faster** |
+| | `s` | **1,990.53 / 1,971.11 / 2,009.34 ms** | 15,938.99 / 15,781.58 / 16,063.34 ms | **8.0x faster** |
+| | `m` | **6,098.20 / 6,069.01 / 6,122.65 ms** | 46,573.82 / 45,736.41 / 46,837.34 ms | **7.6x faster** |
+| | `l` | **7,718.14 / 7,697.04 / 7,743.26 ms** | 57,540.48 / 57,226.03 / 57,691.87 ms | **7.5x faster** |
+| | `x` | **16,793.54 / 16,758.42 / 16,822.58 ms** | 129,834.11 / 128,898.64 / 129,964.78 ms | **7.7x faster** |
 
 ---
 
@@ -139,9 +151,9 @@ This document compares object detection inference latency across **CPU**, **Open
    * Delivers a **2x–4x speedup over CPU** on built-in Iris Xe / UHD graphics with ~14% iGPU load and minimal power draw—ideal for 24/7 Intel mini-PCs/NUCs on Windows or Linux without requiring a discrete GPU.
    * Enable `"onnxEnableOpenVINO": true` with `"onnxGPUDeviceId": -1` (prioritizes Intel GPU and falls back to CPU automatically).
 3. **AMD APUs & Cross-Vendor GPUs (DirectML & WebGPU):**
-   * On AMD APUs like the **FX-9800P / Radeon R7**, **DirectML** (native Go on Windows) and **WebGPU** (Python script mode via `onnxruntime-webgpu`) turn an unusable `261–308 ms` CPU workload into a responsive **~94–107 ms** (~10 FPS) real-time detector on Nano models—a **2.7x–3.1x speedup**, scaling up to **6x–7.5x faster** on larger models.
-   * On **Linux with AMD Radeon graphics**, WebGPU dispatches through Mesa Vulkan (`RADV`), providing GPU acceleration without needing CUDA or ROCm.
+   * On AMD APUs with hardware DX12/Vulkan support (such as the **FX-9800P / Radeon R7**), **DirectML** (native Go on Windows) and **WebGPU** (Python script mode via `onnxruntime-webgpu`) turn an unusable `261–308 ms` CPU workload into a responsive **~94–107 ms** (~10 FPS) real-time detector on Nano models—a **2.7x–3.1x speedup**, scaling up to **6x–7.5x faster** on larger models.
+   * **Warning for legacy GPUs without Vulkan/DX12 (e.g., Intel HD 2000/3000/4000):** Do **not** enable WebGPU on pre-Vulkan GPUs—Dawn silently falls back to CPU software rasterization (`llvmpipe` / `WARP`), running **7.5x–9.4x slower** than native ONNX Runtime CPU (`5,930 ms` vs. `630 ms` on `yolo26n`).
 4. **Optimizing Legacy / Low-Power Hardware (e.g., Celeron B820):**
-   * Use standard **ONNX Runtime CPU** (`"onnxEnableOpenVINO": false`) with **`yolo26n.onnx`**, which is ~29% faster than `yolov8n.onnx` on non-AVX2 CPUs and runs reliably in under 4 GiB RAM.
+   * Use standard **ONNX Runtime CPU** (`"onnxEnableOpenVINO": false`, `"onnxEnableWebGPU": false`) with **`yolo26n.onnx`**, which is ~29% faster than `yolov8n.onnx` on non-AVX2 CPUs and runs reliably in under 4 GiB RAM.
    * Set `"everyNthFrame": 5` (or `10`) and configure `"pixelMotionAreaThreshold"` so inference only runs when actual pixel motion occurs.
    * Alternatively, use `"networkObjectDetectServer"` to keep RTSP recording and the WebUI on the low-wattage machine while offloading AI inference over the LAN to a faster GPU host.

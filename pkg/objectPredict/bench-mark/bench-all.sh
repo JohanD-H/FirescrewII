@@ -51,18 +51,19 @@ for dir in "${MODEL_DIRS[@]}"; do
                 webgpu)
                     if [ "$device_id" -ne -1 ]; then
                         python3 ./bench_webgpu.py \
+                            --device-id "$device_id" \
                             --models-dir "$dir" \
                             --model "$model_name" \
-                            --image "$IMAGE" \ 
+                            --image "$IMAGE" \
                             --runs "$RUNS" \
-                            --out-file "OUTFILE"
+                            --out-file "$OUTFILE"
                     else
                         python3 ./bench_webgpu.py \
                             --models-dir "$dir" \
                             --model "$model_name" \
-                            --image "$IMAGE" \ 
+                            --image "$IMAGE" \
                             --runs "$RUNS" \
-                            --out-file "OUTFILE"
+                            --out-file "$OUTFILE"
                     fi
                     ;;
                 *)

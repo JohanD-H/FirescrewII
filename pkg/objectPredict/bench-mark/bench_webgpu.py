@@ -98,7 +98,7 @@ def main():
     parser.add_argument("--model", type=str, default="")
     parser.add_argument("--image", type=str, default="a.jpg")
     parser.add_argument("--runs", type=int, default=50)
-    parser.add_argument("--device-id", type=int, default=0)
+    parser.add_argument("--device-id", type=int, default=-1)
     parser.add_argument("--out-file", type=str, default="benchmark_results.csv")
     args = parser.parse_args()
 
