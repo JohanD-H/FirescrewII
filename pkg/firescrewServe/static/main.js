@@ -222,11 +222,80 @@ function createImageElement(snapshot, item) {
     return imgDiv;
 }
 
+let tsPlayer = null;
+
+function destroyTsPlayer() {
+    if (tsPlayer) {
+        try {
+            tsPlayer.pause();
+            tsPlayer.unload();
+            tsPlayer.detachMediaElement();
+            tsPlayer.destroy();
+        } catch (err) {
+            console.warn('Error cleaning up mpegts player:', err);
+        }
+        tsPlayer = null;
+    }
+}
 
 function playVideo(videoFile, poster) {
-    videoPlayer.poster = poster;  // Set the poster attribute
-    videoPlayer.src = baseVideoUrl + videoFile;
+    // Clean up any previous MPEG-TS player instance
+    destroyTsPlayer();
+    videoPlayer.pause();
+    videoPlayer.removeAttribute('src');
+    videoPlayer.load();
+
+    // Always set the poster snapshot so an image is visible immediately
+    videoPlayer.poster = poster;
     modal.style.display = "block";
+
+    // If no video file exists for this event, stop here (poster stays visible)
+    if (!videoFile) {
+        return;
+    }
+
+    const fullVideoUrl = baseVideoUrl + videoFile;
+    const isTsStream = videoFile.toLowerCase().endsWith('.ts');
+
+    if (isTsStream) {
+        if (typeof mpegts !== 'undefined' && mpegts.isSupported()) {
+            tsPlayer = mpegts.createPlayer({
+                type: 'mpegts',
+                isLive: false,
+                url: fullVideoUrl
+            }, {
+                enableWorker: true,
+                lazyLoad: false
+            });
+
+            tsPlayer.attachMediaElement(videoPlayer);
+            tsPlayer.load();
+            tsPlayer.play().catch(err => {
+                // Autoplay may require a manual click on the video controls in some browsers
+                console.warn('Autoplay prevented or stream error:', err);
+            });
+        } else {
+            console.warn('mpegts.js is not supported in this browser; showing snapshot poster only.');
+        }
+    } else {
+        // Standard native playback for .mp4 / .webm
+        videoPlayer.src = fullVideoUrl;
+        videoPlayer.play().catch(err => {
+            console.warn('Autoplay prevented:', err);
+        });
+    }
+}
+
+// Function to close the modal
+function closeModal() {
+    modal.style.display = "none";
+    destroyTsPlayer();
+    videoPlayer.pause();
+    videoPlayer.currentTime = 0;
+    videoPlayer.removeAttribute('src');
+    videoPlayer.load();
+    const openMenu = document.querySelector('.download-menu');
+    if (openMenu) openMenu.classList.remove('show');
 }
 
 function addInfoLabel(name, value, optClass) {
@@ -266,6 +335,78 @@ function formatDate(dateString) {
 
     return formattedDate;
 }
+
+function triggerDownload(url, filename) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || url.split('/').pop();
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+}
+
+function attachEventIdDownloadMenu(imageUrl, videoUrl) {
+    const idLabel = eventInfo.querySelector('.infoLabelEventID');
+    if (!idLabel) return;
+
+    // Remove any leftover menu from a previous modal open
+    const existingMenu = document.querySelector('.download-menu');
+    if (existingMenu) existingMenu.remove();
+
+    // Add dropdown arrow indicator
+    idLabel.innerHTML = `${idLabel.textContent} <i class="fas fa-caret-down" style="margin-left: 5px;"></i>`;
+
+    const menu = document.createElement('div');
+    menu.className = 'download-menu';
+
+    // 1. Download Image (.jpg)
+    const imgBtn = document.createElement('button');
+    imgBtn.type = 'button';
+    imgBtn.innerHTML = '<i class="fas fa-image"></i> Download Image (.jpg)';
+    imgBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        triggerDownload(imageUrl, imageUrl.split('/').pop());
+        menu.classList.remove('show');
+    });
+    menu.appendChild(imgBtn);
+
+    // 2. Download Video (.mp4 or raw .ts) when available
+    if (videoUrl) {
+        const ext = videoUrl.split('.').pop().toLowerCase();
+        const labelText = ext === 'ts' ? 'Download Raw Stream (.ts)' : `Download Video (.${ext})`;
+
+        const vidBtn = document.createElement('button');
+        vidBtn.type = 'button';
+        vidBtn.innerHTML = `<i class="fas fa-video"></i> ${labelText}`;
+        vidBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            triggerDownload(videoUrl, videoUrl.split('/').pop());
+            menu.classList.remove('show');
+        });
+        menu.appendChild(vidBtn);
+    }
+
+    // Append to document.body (OUTSIDE the <label>!) so <label> doesn't forward clicks to the first button
+    document.body.appendChild(menu);
+
+    // Toggle and position menu right under the ID pill
+    idLabel.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = idLabel.getBoundingClientRect();
+        menu.style.position = 'fixed';
+        menu.style.top = `${rect.bottom + 6}px`;
+        menu.style.left = `${rect.left}px`;
+        menu.style.zIndex = '99999';
+        menu.classList.toggle('show');
+    });
+}
+
+// Close dropdown if user clicks anywhere else in the modal
+document.addEventListener('click', () => {
+    const openMenu = document.querySelector('.download-menu.show');
+    if (openMenu) openMenu.classList.remove('show');
+});
 
 function queryData() {
     let promptValue = document.getElementById('promptInput').value;
@@ -325,36 +466,29 @@ function queryData() {
                         imgDiv.appendChild(iconsDiv);
 
                         img.addEventListener('click', function () {
-                            playVideo(item.VideoFile, baseImageUrl + snapshot);
+                            const fullImageUrl = baseImageUrl + snapshot;
+                            const fullVideoUrl = item.VideoFile ? baseVideoUrl + item.VideoFile : null;
+
+                            playVideo(item.VideoFile, fullImageUrl);
+
+                            eventInfo.innerHTML = '';
+                            addInfoLabel('ID', item.ID, "infoLabelEventID");
+                            attachEventIdDownloadMenu(fullImageUrl, fullVideoUrl);
+
+                            const newDate = formatDate(item.MotionStart);
+                            addInfoLabel('T', newDate, "infoLabelTime");
+                            addInfoLabel('Cam', item.CameraName, "infoLabelCameraName");
+
                             if (item.Objects && item.Objects.length > 0) {
-                                // Go over all item.Objects and add Class/Confidence to eventInfo div
-                                eventInfo.innerHTML = '';
-                                // Add infoLabel with event ID
-                                addInfoLabel('ID', item.ID, "infoLabelEventID");
-                                // Add MotionStart time
-                                // Convert MotionStart from 2023-07-28T16:35:52.161927-04:00 to 2023-07-28 16:35:52
-                                newDate = formatDate(item.MotionStart)
-                                addInfoLabel('T', newDate, "infoLabelTime");
-                                // Add infoLabel with camera name
-                                addInfoLabel('Cam', item.CameraName, "infoLabelCameraName");
-
-                                // Reset the uniqueObjects array for eventInfo div
                                 let uniqueObjects = [];
-
                                 item.Objects.forEach(object => {
-                                    // Trim confidence to 2 decimals
-                                    // object.Confidence = Math.round(object.Confidence * 100) / 100;
-                                    // Add to uniqueObjects array is not already there
                                     if (!uniqueObjects.includes(object.Class)) {
                                         uniqueObjects.push(object.Class);
                                     }
                                 });
-
-                                // Add uniqueObjects to eventInfo div
                                 uniqueObjects.forEach(object => {
                                     addPlainLabel(object);
                                 });
-
                             }
                         });
 
