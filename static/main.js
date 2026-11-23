@@ -238,11 +238,75 @@ function destroyTsPlayer() {
     }
 }
 
-function startStreamPlayback(videoFile) {
+function updateStatusBar(totalSnapshots, totalSeries) {
+    let statusBar = document.getElementById('statusBar');
+    if (!statusBar) {
+        statusBar = document.createElement('div');
+        statusBar.id = 'statusBar';
+        const promptInput = document.getElementById('promptInput');
+        promptInput.insertAdjacentElement('afterend', statusBar);
+    }
+
+    if (totalSnapshots === 0) {
+        statusBar.innerHTML = '<span>No events found</span>';
+        return;
+    }
+
+    const picLabel = totalSnapshots === 1 ? 'picture' : 'pictures';
+    statusBar.innerHTML = `
+        <span><i class="fas fa-images" style="color:#448aff; margin-right:5px;"></i><strong>${totalSnapshots}</strong> ${picLabel}</span>
+        <span style="color:#555;">|</span>
+        <span><i class="fas fa-layer-group" style="color:#dd7e11; margin-right:5px;"></i><strong>${totalSeries}</strong> series</span>
+    `;
+}
+
+function showSnapshotView(videoFile, poster) {
+    destroyTsPlayer();
+    videoPlayer.pause();
+    videoPlayer.removeAttribute('src');
+    videoPlayer.load();
+    videoPlayer.poster = poster;
+
+    // Remove the "Show Snapshot" button while viewing the .jpg
+    const snapBtn = eventInfo.querySelector('.infoLabelSnapshotBtn');
+    if (snapBtn) snapBtn.remove();
+
+    if (videoFile) {
+        videoPlayer.style.cursor = 'pointer';
+        videoPlayer.title = 'Click image to play video';
+        videoPlayer.onclick = function () {
+            videoPlayer.onclick = null;
+            videoPlayer.style.cursor = 'default';
+            videoPlayer.removeAttribute('title');
+            startStreamPlayback(videoFile, poster);
+        };
+    } else {
+        videoPlayer.style.cursor = 'default';
+        videoPlayer.onclick = null;
+    }
+}
+
+function startStreamPlayback(videoFile, poster) {
     if (!videoFile) return;
 
     const fullVideoUrl = baseVideoUrl + videoFile;
     const isTsStream = videoFile.toLowerCase().endsWith('.ts');
+
+    // Add a "Show Snapshot (.jpg)" pill so the user can switch back anytime
+    if (!eventInfo.querySelector('.infoLabelSnapshotBtn')) {
+        const snapBtn = document.createElement('label');
+        snapBtn.className = 'infoLabel infoLabelSnapshotBtn';
+        snapBtn.innerHTML = '<i class="fas fa-image" style="margin-right:5px;"></i>Show Snapshot';
+        snapBtn.addEventListener('click', () => showSnapshotView(videoFile, poster));
+
+        // Insert right before the row break (so it stays on line 1 with ID, T, Cam)
+        const rowBreak = eventInfo.querySelector('.infoRowBreak');
+        if (rowBreak) {
+            eventInfo.insertBefore(snapBtn, rowBreak);
+        } else {
+            eventInfo.appendChild(snapBtn);
+        }
+    }
 
     if (isTsStream) {
         if (typeof mpegts !== 'undefined' && mpegts.isSupported()) {
@@ -272,36 +336,15 @@ function startStreamPlayback(videoFile) {
 }
 
 function playVideo(videoFile, poster) {
-    // Clean up any previous playback or pending click listener
-    destroyTsPlayer();
-    videoPlayer.pause();
-    videoPlayer.removeAttribute('src');
-    videoPlayer.load();
-    videoPlayer.onclick = null;
-
-    // Show the .jpg snapshot with detection boxes first
-    videoPlayer.poster = poster;
     modal.style.display = "block";
-
-    if (!videoFile) {
-        videoPlayer.style.cursor = 'default';
-        return;
-    }
-
-    // Wait for the user to click the .jpg before loading/playing the video
-    videoPlayer.style.cursor = 'pointer';
-    videoPlayer.title = 'Click image to play video';
-    videoPlayer.onclick = function () {
-        videoPlayer.onclick = null;
-        videoPlayer.style.cursor = 'default';
-        videoPlayer.removeAttribute('title');
-        startStreamPlayback(videoFile);
-    };
+    document.body.style.overflow = "hidden";
+    showSnapshotView(videoFile, poster);
 }
 
 // Function to close the modal
 function closeModal() {
     modal.style.display = "none";
+    document.body.style.overflow = "";
     destroyTsPlayer();
     videoPlayer.pause();
     videoPlayer.currentTime = 0;
@@ -435,12 +478,18 @@ function queryData() {
     fetch('/api?prompt=' + encodeURIComponent(promptValue))
         .then(response => response.json())
         .then(data => {
-            // Log the data for debugging
             console.log('Received data:', data);
 
-            // Then proceed as before
             if (data && data.data) {
+                let totalSnapshots = 0;
+                const uniqueSeriesIds = new Set();
+
                 data.data.forEach(item => {
+                    if (item.Snapshots && item.Snapshots.length > 0) {
+                        uniqueSeriesIds.add(item.ID);
+                        totalSnapshots += item.Snapshots.length;
+                    }
+
                     item.Snapshots.forEach(snapshot => {
                         let imgDiv = document.createElement('div');
                         imgDiv.classList.add("image-wrapper");
@@ -448,20 +497,16 @@ function queryData() {
                         let img = document.createElement('img');
                         img.src = baseImageUrl + snapshot;
 
-                        // Add a background color based on the event
                         let color = getEventColor(item.ID);
                         img.style.boxShadow = `0 0 6px 2px ${color}`;
 
                         imgDiv.appendChild(img);
 
-                        // Create a div for the icons
                         let iconsDiv = document.createElement('div');
                         iconsDiv.classList.add('icons');
 
-                        // If there are objects, add the icon
                         if (item.Objects && item.Objects.length > 0) {
                             let uniqueObjects = [];
-
                             item.Objects.forEach(object => {
                                 if (!uniqueObjects.includes(object.Class)) {
                                     uniqueObjects.push(object.Class);
@@ -472,20 +517,19 @@ function queryData() {
                                 let icon = document.createElement('i');
                                 icon.className = getObjectIcon(objectClass);
                                 icon.classList.add("objectIcon");
-                                iconsDiv.appendChild(icon);  // Append the icon to the iconsDiv
+                                iconsDiv.appendChild(icon);
                             });
                         }
 
-                        // Append the iconsDiv to the imgDiv
                         imgDiv.appendChild(iconsDiv);
 
                         img.addEventListener('click', function () {
                             const fullImageUrl = baseImageUrl + snapshot;
                             const fullVideoUrl = item.VideoFile ? baseVideoUrl + item.VideoFile : null;
 
-                            playVideo(item.VideoFile, fullImageUrl);
-
                             eventInfo.innerHTML = '';
+
+                            // --- Line 1: Event Metadata ---
                             addInfoLabel('ID', item.ID, "infoLabelEventID");
                             attachEventIdDownloadMenu(fullImageUrl, fullVideoUrl);
 
@@ -493,30 +537,46 @@ function queryData() {
                             addInfoLabel('T', newDate, "infoLabelTime");
                             addInfoLabel('Cam', item.CameraName, "infoLabelCameraName");
 
+                            // --- Line 2: Detected Classes + Highest Confidence ---
                             if (item.Objects && item.Objects.length > 0) {
-                                let uniqueObjects = [];
+                                const rowBreak = document.createElement('div');
+                                rowBreak.className = 'infoRowBreak';
+                                eventInfo.appendChild(rowBreak);
+
+                                const classConfidenceMap = {};
                                 item.Objects.forEach(object => {
-                                    if (!uniqueObjects.includes(object.Class)) {
-                                        uniqueObjects.push(object.Class);
+                                    const conf = typeof object.Confidence === 'number' ? object.Confidence : null;
+                                    if (!(object.Class in classConfidenceMap) || (conf !== null && conf > classConfidenceMap[object.Class])) {
+                                        classConfidenceMap[object.Class] = conf;
                                     }
                                 });
-                                uniqueObjects.forEach(object => {
-                                    addPlainLabel(object);
+
+                                Object.entries(classConfidenceMap).forEach(([objClass, conf]) => {
+                                    if (conf !== null) {
+                                        // Handles both 0.87 (float) and 87 (percentage) formats automatically
+                                        const pct = conf <= 1 ? Math.round(conf * 100) : Math.round(conf);
+                                        addPlainLabel(`${objClass} (${pct}%)`);
+                                    } else {
+                                        addPlainLabel(objClass);
+                                    }
                                 });
                             }
+
+                            playVideo(item.VideoFile, fullImageUrl);
                         });
 
                         imageGrid.appendChild(imgDiv);
                     });
                 });
+
+                updateStatusBar(totalSnapshots, uniqueSeriesIds.size);
             } else {
+                updateStatusBar(0, 0);
                 console.error('Invalid data:', data);
             }
         })
         .catch(error => console.error('Error:', error));
 }
-
-
 
 promptInput.addEventListener('keydown', function (event) {
     if (event.key === "Enter") {

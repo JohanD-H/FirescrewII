@@ -1,7 +1,6 @@
 package firescrewServe
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,8 +18,9 @@ import (
 	"github.com/tj/go-naturaldate"
 )
 
-//go:embed static/*
+/* //go:embed static/*
 var staticFiles embed.FS
+*/
 var mediaPath string
 var weekStartDay string
 
@@ -822,10 +822,9 @@ func DetectOSWeekStartDay() string {
 	return "sunday"
 }
 
-func Serve(path string, addr string) error {
+func Serve(path string, addr string, webUIDir ...string) error {
+	weekStartDay = DetectOSWeekStartDay()
 
-    weekStartDay = DetectOSWeekStartDay()
-    
 	// If path doesnt end with / add it
 	if path[len(path)-1:] != "/" {
 		mediaPath = path + "/"
@@ -833,22 +832,35 @@ func Serve(path string, addr string) error {
 		mediaPath = path
 	}
 
-		mux := http.NewServeMux()
+	// Determine staticDir: use configured webUIDir if provided, otherwise default to <exeDir>/static
+	var staticDir string
+	if len(webUIDir) > 0 && strings.TrimSpace(webUIDir[0]) != "" {
+		staticDir = filepath.Clean(webUIDir[0])
+	} else {
+		exePath, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		staticDir = filepath.Join(filepath.Dir(exePath), "static")
+	}
+
+	mux := http.NewServeMux()
 	mux.HandleFunc("/images/", serveImages)
 	mux.HandleFunc("/rec/", rangeVideo)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		f, err := staticFiles.Open("static/index.html")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		defer f.Close()
-		_, _ = io.Copy(w, f)
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, filepath.Join(staticDir, "index.html"))
 	})
-	mux.Handle("/static/", http.FileServer(http.FS(staticFiles)))
+
+	fileServer := http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir)))
+	mux.HandleFunc("/static/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		fileServer.ServeHTTP(w, r)
+	})
+
 	mux.HandleFunc("/api", promptHandler)
 
-	Log("info", fmt.Sprintf("Serving files from %s at %s", mediaPath, addr))
+	Log("info", fmt.Sprintf("Serving files from %s at %s (static dir: %s)", mediaPath, addr, staticDir))
 
 	return http.ListenAndServe(addr, mux)
 }

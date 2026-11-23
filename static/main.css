@@ -46,47 +46,87 @@ body {
 }
 
 /* The Modal (background) */
+/* Reduce top padding so the modal sits closer to the top of the screen */
 .modal {
     display: none;
-    /* Hidden by default */
     position: fixed;
-    /* Stay in place */
     z-index: 1;
-    /* Sit on top */
-    padding-top: 50px;
-    /* Location of the box */
+    padding-top: 15px;
+    padding-bottom: 15px;
     left: 0;
     top: 0;
     width: 100%;
-    /* Full width */
     height: 100%;
-    /* Full height */
     overflow: auto;
-    /* Enable scroll if needed */
     background-color: rgb(0, 0, 0);
-    /* Fallback color */
     background-color: rgba(0, 0, 0, 0.4);
-    /* Black w/ opacity */
+    box-sizing: border-box;
 }
 
-/* Modal Content */
+/* Keep modal-content compact vertically */
 .modal-content {
     background-color: #292727;
     margin: auto;
-    padding: 20px;
+    padding: 14px 20px;
+    border: 1px solid #888;
+    width: 80%;
+    text-align: center;
+    border-radius: 5px;
+    max-height: calc(100vh - 30px);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    position: relative;
+    overflow: auto;
+}
+
+/*
+.modal {
+    display: none;
+    position: fixed;
+    z-index: 1;
+    padding-top: 15px;
+    padding-bottom: 15px;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    background-color: rgb(0, 0, 0);
+    background-color: rgba(0, 0, 0, 0.4);
+    box-sizing: border-box;
+}
+
+.modal-content {
+    background-color: #292727;
+    margin: auto;
+    padding: 14px 20px;
     border: 1px solid #888;
     width: 80%;
     text-align: center;
     border-radius: 5px;
 }
+*/
 
 /* The Close Button */
+.close {
+    color: #aaa;
+    position: absolute;
+    top: 10px;
+    right: 16px;
+    float: none;
+    font-size: 28px;
+    font-weight: bold;
+}
+/*
 .close {
     color: #aaa;
     float: right;
     font-size: 28px;
     font-weight: bold;
 }
+*/
 
 .close:hover,
 .close:focus {
@@ -96,9 +136,11 @@ body {
 }
 
 /* Video Player */
+/* Reserve ~115px for the two-line header and modal padding */
 #videoPlayer {
     max-width: 100%;
-    max-height: 80vh;
+    max-height: calc(100vh - 135px);
+    object-fit: contain;
 }
 
 #eventInfo {
@@ -197,6 +239,60 @@ body {
     margin-top: 5px;
 }
 
+/* Allow #eventInfo pills to wrap cleanly onto two lines */
+#eventInfo {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+
+.infoLabel {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+}
+
+/* Force detected object pills onto a second row */
+.infoRowBreak {
+    flex-basis: 100%;
+    height: 0;
+}
+
+/* Toggle pill to return from video playback back to the .jpg snapshot */
+.infoLabelSnapshotBtn {
+    border: 1px solid #3a8ea5;
+    background-color: rgba(58, 142, 165, 0.25);
+    cursor: pointer;
+    user-select: none;
+    transition: filter 0.15s ease;
+}
+
+.infoLabelSnapshotBtn:hover {
+    filter: brightness(1.25);
+}
+
+/* Overview status bar under the search box */
+#statusBar {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+    margin: 10px auto 0 auto;
+    padding: 6px 14px;
+    width: fit-content;
+    border-radius: 6px;
+    background-color: #222;
+    border: 1px solid #3a3a3a;
+    color: #bbb;
+    font-size: 13px;
+}
+
+#statusBar span strong {
+    color: #eee;
+}
 
 /* Media Queries */
 @media (max-width: 768px) {

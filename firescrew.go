@@ -123,6 +123,7 @@ type Config struct {
 		OnlyRemuxMp4  bool   `json:"onlyRemuxMp4"`
         EnableWebUI   bool   `json:"enableWebUI"`
 		WebUIAddr     string `json:"webUIAddr"`
+        WebUIDir      string `json:"webUIDir"`
 	} `json:"video"`
 	Events struct {
 		Mqtt struct {
@@ -536,7 +537,11 @@ func readConfig(path string) Config {
 	Log("info", fmt.Sprintf("Video HiResPath: %s", config.Video.HiResPath))
 	Log("info", fmt.Sprintf("Video RecodeTsToMp4: %t", config.Video.RecodeTsToMp4))
 	Log("info", fmt.Sprintf("Video OnlyRemuxMp4: %t", config.Video.OnlyRemuxMp4))
-    Log("info", fmt.Sprintf("Video EnableWebUI: %s", withDetail(config.Video.EnableWebUI, fmt.Sprintf("Address: %s", config.Video.WebUIAddr))))
+    webUIDir := config.Video.WebUIDir
+    if strings.TrimSpace(webUIDir) == "" {
+    	webUIDir = "<exeDir>/static"
+    }
+    Log("info", fmt.Sprintf("Video EnableWebUI: %s", withDetail(config.Video.EnableWebUI, fmt.Sprintf("Address: %s, Dir: %s", config.Video.WebUIAddr, webUIDir))))
 	Log("info", fmt.Sprintf("Motion OnnxModel: %s", withDetail(config.Motion.OnnxModel, fmt.Sprintf("Directory: %s", config.Motion.OnnxModelsDir))))
 	Log("info", fmt.Sprintf("Motion OnnxLibDir: %s", config.Motion.OnnxLibDir))
 	Log("info", fmt.Sprintf("Motion OnnxEnableCoreMl: %t", config.Motion.OnnxEnableCoreMl))
@@ -1128,25 +1133,30 @@ func handleCLIFlags() bool {
 		printHelp()
 		return true
 
-		case "-s", "--serve", "s":
+	case "-s", "--serve", "s":
 		if len(os.Args) < 4 {
 			fmt.Fprintf(os.Stderr, "Not enough arguments provided\n")
 			fmt.Fprintf(os.Stderr, "Usage: firescrew -s [path] [addr] [optional: configfile]\n")
 			return true
 		}
 
+		webUIDir := ""
 		if len(os.Args) >= 5 {
 			if data, err := os.ReadFile(os.Args[4]); err == nil {
 				var partial struct {
 					PrintDebug LogLevel `json:"printDebug"`
+					WebUIDir   string   `json:"webUIDir"`
 				}
-				if json.Unmarshal(data, &partial) == nil && partial.PrintDebug != "" {
-					firescrewServe.SetLogLevel(string(partial.PrintDebug))
+				if json.Unmarshal(data, &partial) == nil {
+					if partial.PrintDebug != "" {
+						firescrewServe.SetLogLevel(string(partial.PrintDebug))
+					}
+					webUIDir = partial.WebUIDir
 				}
 			}
 		}
 
-		if err := firescrewServe.Serve(os.Args[2], os.Args[3]); err != nil {
+		if err := firescrewServe.Serve(os.Args[2], os.Args[3], webUIDir); err != nil {
 			fmt.Fprintf(os.Stderr, "Error starting server: %v\n", err)
 			return true
 		}
@@ -1500,7 +1510,7 @@ func main() {
 	if globalConfig.Video.EnableWebUI {
 		firescrewServe.LogFunc = Log
 		go func() {
-			if err := firescrewServe.Serve(globalConfig.Video.HiResPath, globalConfig.Video.WebUIAddr); err != nil {
+			if err := firescrewServe.Serve(globalConfig.Video.HiResPath, globalConfig.Video.WebUIAddr, globalConfig.Video.WebUIDir); err != nil {
 				Log("error", fmt.Sprintf("WebUI server error: %v", err))
 			}
 		}()
