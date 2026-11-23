@@ -238,21 +238,8 @@ function destroyTsPlayer() {
     }
 }
 
-function playVideo(videoFile, poster) {
-    // Clean up any previous MPEG-TS player instance
-    destroyTsPlayer();
-    videoPlayer.pause();
-    videoPlayer.removeAttribute('src');
-    videoPlayer.load();
-
-    // Always set the poster snapshot so an image is visible immediately
-    videoPlayer.poster = poster;
-    modal.style.display = "block";
-
-    // If no video file exists for this event, stop here (poster stays visible)
-    if (!videoFile) {
-        return;
-    }
+function startStreamPlayback(videoFile) {
+    if (!videoFile) return;
 
     const fullVideoUrl = baseVideoUrl + videoFile;
     const isTsStream = videoFile.toLowerCase().endsWith('.ts');
@@ -271,19 +258,45 @@ function playVideo(videoFile, poster) {
             tsPlayer.attachMediaElement(videoPlayer);
             tsPlayer.load();
             tsPlayer.play().catch(err => {
-                // Autoplay may require a manual click on the video controls in some browsers
-                console.warn('Autoplay prevented or stream error:', err);
+                console.warn('Stream playback error:', err);
             });
         } else {
-            console.warn('mpegts.js is not supported in this browser; showing snapshot poster only.');
+            console.warn('mpegts.js is not supported in this browser.');
         }
     } else {
-        // Standard native playback for .mp4 / .webm
         videoPlayer.src = fullVideoUrl;
         videoPlayer.play().catch(err => {
-            console.warn('Autoplay prevented:', err);
+            console.warn('Playback error:', err);
         });
     }
+}
+
+function playVideo(videoFile, poster) {
+    // Clean up any previous playback or pending click listener
+    destroyTsPlayer();
+    videoPlayer.pause();
+    videoPlayer.removeAttribute('src');
+    videoPlayer.load();
+    videoPlayer.onclick = null;
+
+    // Show the .jpg snapshot with detection boxes first
+    videoPlayer.poster = poster;
+    modal.style.display = "block";
+
+    if (!videoFile) {
+        videoPlayer.style.cursor = 'default';
+        return;
+    }
+
+    // Wait for the user to click the .jpg before loading/playing the video
+    videoPlayer.style.cursor = 'pointer';
+    videoPlayer.title = 'Click image to play video';
+    videoPlayer.onclick = function () {
+        videoPlayer.onclick = null;
+        videoPlayer.style.cursor = 'default';
+        videoPlayer.removeAttribute('title');
+        startStreamPlayback(videoFile);
+    };
 }
 
 // Function to close the modal
@@ -294,6 +307,7 @@ function closeModal() {
     videoPlayer.currentTime = 0;
     videoPlayer.removeAttribute('src');
     videoPlayer.load();
+    videoPlayer.onclick = null;
     const openMenu = document.querySelector('.download-menu');
     if (openMenu) openMenu.classList.remove('show');
 }
@@ -515,11 +529,11 @@ promptInput.addEventListener('keydown', function (event) {
 // setInterval(queryData, 15000);
 
 // Function to close the modal
-function closeModal() {
-    modal.style.display = "none";
-    videoPlayer.pause();  // Pause the video
-    videoPlayer.currentTime = 0;  // Reset video time
-}
+//function closeModal() {
+//    modal.style.display = "none";
+//    videoPlayer.pause();  // Pause the video
+//    videoPlayer.currentTime = 0;  // Reset video time
+//}
 
 // When the user clicks on <span> (x), close the modal
 span.onclick = function () {
