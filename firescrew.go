@@ -156,12 +156,13 @@ type Config struct {
 		PrebufferSeconds          FlexInt  `json:"prebufferSeconds"`
 	} `json:"motion"`
 	Video struct {
-		HiResPath     string `json:"hiResPath"`
-		RecodeTsToMp4 bool   `json:"recodeTsToMp4"`
-		OnlyRemuxMp4  bool   `json:"onlyRemuxMp4"`
-        EnableWebUI   bool   `json:"enableWebUI"`
-		WebUIAddr     string `json:"webUIAddr"`
-        WebUIDir      string `json:"webUIDir"`
+		HiResPath                 string   `json:"hiResPath"`
+		RecodeTsToMp4             bool     `json:"recodeTsToMp4"`
+		OnlyRemuxMp4              bool     `json:"onlyRemuxMp4"`
+        EnableWebUI               bool     `json:"enableWebUI"`
+		WebUIAddr                 string   `json:"webUIAddr"`
+        WebUIDir                  string   `json:"webUIDir"`
+        LoStreamFrameDivisor      FlexInt  `json:"loStreamFrameDivisor"`
 	} `json:"video"`
 	Events struct {
 		Mqtt struct {
@@ -197,35 +198,36 @@ type InferenceStats struct {
 }
 
 type RuntimeConfig struct {
-	MotionTriggeredLast time.Time `json:"motionTriggredLast"`
-	MotionTriggered     bool      `json:"motionTriggered"`
-	// MotionTriggeredChan chan bool   `json:"motionTriggeredChan"`
-	// MotionHiRecOn       bool        `json:"motionHiRecOn"`
-	HiResControlChannel   chan RecordMsg
-	MotionVideo           VideoMetadata
-	MotionMutex           *sync.Mutex
-	TextFont              *truetype.Font
-	LoResStreamParams     StreamParams
-	HiResStreamParams     StreamParams
-	objectPredictConn     net.Conn
-	InferenceTimingBuffer []InferenceStats
-	modelReady            bool
-	ObjectPredictClient   *ob.Client
-	CodecName             string
-	LastDispatchedEventID string
-	ActiveEventDispatched bool
-    TotalStreamRestarts   int
-    EveryNthFrame         int
+	MotionTriggeredLast     time.Time      `json:"motionTriggredLast"`
+	MotionTriggered         bool           `json:"motionTriggered"`
+// MotionTriggeredChan chan bool           `json:"motionTriggeredChan"`
+	// MotionHiRecOn       bool            `json:"motionHiRecOn"`
+	HiResControlChannel     chan           RecordMsg
+	MotionVideo             VideoMetadata
+	MotionMutex             *sync.Mutex
+	TextFont                *truetype.Font
+	LoResStreamParams       StreamParams
+	HiResStreamParams       StreamParams
+	objectPredictConn       net.Conn
+	InferenceTimingBuffer   []InferenceStats
+	modelReady              bool
+	ObjectPredictClient     *ob.Client
+	CodecName               string
+	LastDispatchedEventID   string
+	ActiveEventDispatched   bool
+    TotalStreamRestarts     int
+    EveryNthFrame           int
+    LoStreamFrameDivisor    int
 }
 
 type IgnoreAreaClass struct {
-	Class       []string `json:"class"`
-	Name        string   `json:"name"`
-	Coordinates string   `json:"coordinates"`
-	Top         int      `json:"top"`
-	Bottom      int      `json:"bottom"`
-	Left        int      `json:"left"`
-	Right       int      `json:"right"`
+	Class       []string    `json:"class"`
+	Name        string      `json:"name"`
+	Coordinates string      `json:"coordinates"`
+	Top         int         `json:"top"`
+	Bottom      int         `json:"bottom"`
+	Left        int         `json:"left"`
+	Right       int         `json:"right"`
 }
 
 type ControlCommand struct {
@@ -468,6 +470,12 @@ func readConfig(path string) Config {
         runtimeConfig.EveryNthFrame = int(config.Motion.EveryNthFrame)
     }
 
+    if config.Video.LoStreamFrameDivisor <= 0 {
+	   runtimeConfig.LoStreamFrameDivisor = 2 // preserves your current mod(n\,2) behavior
+    } else {
+	   runtimeConfig.LoStreamFrameDivisor = int(config.Video.LoStreamFrameDivisor)
+    }
+
     // EventGap: must be >= 1 second; 0 or "" falls back to sensible default (e.g., 5s)
 	if config.Motion.EventGap <= 0 {
 		config.Motion.EventGap = 5
@@ -607,6 +615,7 @@ func readConfig(path string) Config {
     	webUIDir = "<exeDir>/static"
     }
     Log("info", fmt.Sprintf("Video EnableWebUI: %s", withDetail(config.Video.EnableWebUI, fmt.Sprintf("Address: %s, Dir: %s", config.Video.WebUIAddr, webUIDir))))
+    Log("info", fmt.Sprintf("Video LoStreamFrameDivisor: %d", runtimeConfig.LoStreamFrameDivisor))
 	Log("info", fmt.Sprintf("Motion OnnxModel: %s", withDetail(config.Motion.OnnxModel, fmt.Sprintf("Directory: %s", config.Motion.OnnxModelsDir))))
 	Log("info", fmt.Sprintf("Motion OnnxLibDir: %s", config.Motion.OnnxLibDir))
 	Log("info", fmt.Sprintf("Motion OnnxEnableCoreMl: %t", config.Motion.OnnxEnableCoreMl))
@@ -910,6 +919,25 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		}
 	}
 
+	divisor := runtimeConfig.LoStreamFrameDivisor
+	if divisor <= 0 {
+		divisor = 1
+	}
+
+	cmdArgs = append(cmdArgs,
+		"-nostats",
+		"-loglevel", "warning",
+		"-analyzeduration", "1000000",
+		"-probesize", "1000000",
+		"-vf", fmt.Sprintf("select=not(mod(n\\,%d))", divisor),
+		"-fps_mode", "vfr",
+		"-c:v", "png",
+		"-f", "image2pipe",
+		"-hide_banner",
+		"-",
+	)
+
+    /* Optional to slow things down a bit (CPU wise), you can use:
 	cmdArgs = append(cmdArgs,
         "-nostats",
 		"-loglevel", "warning",
@@ -923,7 +951,6 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		"-",
 	)
     
-    /* Optional to slow things down a bit (CPU wise), you can use:
 	cmdArgs = append(cmdArgs,
 		"-analyzeduration", "1000000",
 		"-probesize", "1000000",
@@ -1348,7 +1375,7 @@ func initObjectDetector() func() {
 				conn, err := net.DialTimeout("tcp", globalConfig.Motion.NetworkObjectDetectServer, 1*time.Second)
 				if err != nil {
 					Log("warning", fmt.Sprintf("Waiting for object detector to start: %v", err))
-					time.Sleep(2 * time.Second)
+					time.Sleep(4 * time.Second)
 				} else {
 					conn.Close()
 					break
@@ -2385,6 +2412,70 @@ func sendToMQTT(topic string, message string, host string, port int, user string
 }
 
 func calcInferenceStats(took float64) {
+	// Calculate actual milliseconds budget between inferenced frames
+	fps := runtimeConfig.LoResStreamParams.FPS
+	if fps <= 0 {
+		fps = 10.0 // safe fallback if stream FPS wasn't reported
+	}
+
+	divisor := runtimeConfig.LoStreamFrameDivisor
+	if divisor <= 0 {
+		divisor = 1
+	}
+
+	nth := runtimeConfig.EveryNthFrame
+	if nth <= 0 {
+		nth = 1
+	}
+
+	effectiveFPS := fps / float64(divisor*nth)
+	ceilingMs := 1000.0 / effectiveFPS
+
+	if took > ceilingMs {
+		Log("warning", fmt.Sprintf("Inference took %.1fms, max ceiling should be: %.0fms", took, ceilingMs))
+	}
+
+	stats := InferenceStats{
+		Avg: took,
+		Min: took,
+		Max: took,
+	}
+
+	runtimeConfig.InferenceTimingBuffer = append(runtimeConfig.InferenceTimingBuffer, stats)
+
+	if len(runtimeConfig.InferenceTimingBuffer) >= interenceAvgInterval {
+		statsFinal := InferenceStats{
+			Min: math.MaxFloat64,
+			Max: 0,
+		}
+
+		for _, inferenceTime := range runtimeConfig.InferenceTimingBuffer {
+			statsFinal.Avg += inferenceTime.Avg
+			if inferenceTime.Min < statsFinal.Min {
+				statsFinal.Min = inferenceTime.Min
+			}
+			if inferenceTime.Max > statsFinal.Max {
+				statsFinal.Max = inferenceTime.Max
+			}
+		}
+
+		statsFinal.Avg = statsFinal.Avg / float64(len(runtimeConfig.InferenceTimingBuffer))
+
+		eventHandler("inference_avg", Event{
+			Type:         "inferencing_avg",
+			InferenceAvg: statsFinal.Avg,
+			InferenceMin: statsFinal.Min,
+			InferenceMax: statsFinal.Max,
+			Ceiling:      int(math.Round(ceilingMs)),
+		})
+		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
+
+		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
+	}
+}
+
+/*
+func calcInferenceStats(took float64) {
 	if took > float64(1000/runtimeConfig.EveryNthFrame) {
 		Log("warning", fmt.Sprintf("Inference took %fms, max ceiling should be: %dms", took, 1000/runtimeConfig.EveryNthFrame))
 	}
@@ -2427,7 +2518,7 @@ func calcInferenceStats(took float64) {
 		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
 	}
 }
-/*
+
 func calcInferenceStats(predict []Prediction) {
 	// Calculate avg of all predict times for this run
 	stats := InferenceStats{}

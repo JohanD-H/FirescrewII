@@ -9,7 +9,8 @@ services:
       - "8040:8040"
     command: ["./Configs/config-cuda.json"]
     volumes:
-      - ./Configs/config-cuda.json:/app/Configs/config-cuda.json
+      - ./Configs:/app/Configs
+      - ./assets:/app/assets
     deploy:
       resources:
         reservations:

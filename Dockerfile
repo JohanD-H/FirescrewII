@@ -20,7 +20,7 @@ FROM nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 ENV DEBIAN_FRONTEND=noninteractive
 WORKDIR /app
 
-# Install Python 3.12, pip, PowerShell runtime dep (libicu74 on Ubuntu 24.04), FFmpeg, jq, and curl
+# Install runtime dependencies (including tzdata + Vulkan for WebGPU)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     python3-pip \
@@ -33,23 +33,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     sox \
     pulseaudio-utils \
     libasound2-plugins \
+    libvulkan1 \
+    mesa-vulkan-drivers \
     && ln -s /usr/bin/python3 /usr/local/bin/python \
-    && rm -rf /var/lib/apt/lists/*
-
-# Optional Intel iGPU / Arc OpenCL & Level Zero runtime for native Linux OpenVINO GPU users
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    intel-opencl-icd \
-    libze1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy PowerShell directly from Stage 2
 COPY --from=pwsh-source /opt/microsoft/powershell /opt/microsoft/powershell
 RUN ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
 
-# Install Python packages for OpenVINO / YOLO / WebGPU + any requirements.txt
+# Install Python packages for YOLO, ONNX, OpenVINO EP, and WebGPU EP
 COPY requirements.tx[t] ./
 RUN pip3 install --no-cache-dir --break-system-packages \
-    ultralytics onnxruntime-openvino onnxruntime-ep-webgpu \
+    ultralytics onnx "onnxruntime>=1.24.0" onnxruntime-ep-openvino onnxruntime-ep-webgpu \
     && if [ -f requirements.txt ]; then pip3 install --no-cache-dir --break-system-packages -r requirements.txt; fi
 
 # Copy the compiled Go binary into PATH and copy all project files/scripts

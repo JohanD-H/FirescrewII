@@ -22,6 +22,7 @@ LOG_LEVELS = {
 parser = argparse.ArgumentParser(description="YOLO TCP Inference Server")
 parser.add_argument("--model", type=str, default="yolo26n.onnx", help="Model weights (.pt or .onnx)")
 parser.add_argument("--device", type=str, default="cpu", help="Backend: cpu, cuda, dml, openvino, mps, webgpu")
+parser.add_argument("--device-id", type=int, default=0, help="GPU/accelerator device ID (-1 for auto, -2 for CPU)")
 parser.add_argument("--log-level", type=str, default="info", help="Log threshold: error, warning, event, notice, info, debug")
 parser.add_argument("--host", type=str, default="0.0.0.0", help="TCP bind address (default: 0.0.0.0)")
 parser.add_argument("--port", type=int, default=8555, help="TCP bind port (default: 8555)")
@@ -29,7 +30,6 @@ parser.add_argument("--port", type=int, default=8555, help="TCP bind port (defau
 args = parser.parse_args()
 
 CURRENT_THRESHOLD = LOG_LEVELS.get(args.log_level.lower().strip(), LOG_LEVELS["error"])
-
 
 def log(level: str, msg: str):
     lvl = level.lower()
@@ -65,6 +65,16 @@ def configure_ort_provider(provider_name: str, provider_options=None):
 
     try:
         import onnxruntime as ort
+
+        # Dynamically register WebGPU plugin EP if installed via onnxruntime-ep-webgpu
+        if provider_name == "WebGpuExecutionProvider" and provider_name not in ort.get_available_providers():
+            try:
+                import onnxruntime_ep_webgpu
+                ep_path = onnxruntime_ep_webgpu.get_library_path()
+                ort.register_execution_provider_library(provider_name, ep_path)
+            except Exception as reg_err:
+                log("debug", f"WebGPU plugin registration skipped: {reg_err}")
+
         available = ort.get_available_providers()
         if provider_name not in available:
             log("warning", f"{provider_name} not available in ONNX Runtime {available}. Falling back to CPU.")
@@ -98,8 +108,9 @@ elif args.device == "openvino":
 elif args.device == "mps" and is_onnx:
     configure_ort_provider("CoreMLExecutionProvider")
 elif args.device == "webgpu":
-    opts = {"deviceId": str(args.device_id)} if args.device_id >= 0 else {}
-    configure_ort_provider("WebGpuExecutionProvider", opts)
+    """opts = {"deviceId": str(args.device_id)} if args.device_id >= 0 else {}
+    configure_ort_provider("WebGpuExecutionProvider", opts)"""
+    configure_ort_provider("WebGpuExecutionProvider")
 else:
     log("info", f"Using device: {target_device}")
 
