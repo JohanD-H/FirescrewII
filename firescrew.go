@@ -72,6 +72,43 @@ var logLevels = map[string]int{
 
 type LogLevel string
 
+type FlexInt int
+
+func (fi *FlexInt) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` {
+		*fi = 0
+		return nil
+	}
+
+	// Try standard JSON number first (e.g., 2, -1)
+	var num int
+	if err := json.Unmarshal(data, &num); err == nil {
+		*fi = FlexInt(num)
+		return nil
+	}
+
+	// Fall back to quoted string (e.g., "2", "-1", or "")
+	var str string
+	if err := json.Unmarshal(data, &str); err != nil {
+		return fmt.Errorf("expected integer or numeric string: %w", err)
+	}
+
+	str = strings.TrimSpace(str)
+	if str == "" {
+		*fi = 0
+		return nil
+	}
+
+	parsed, err := strconv.Atoi(str)
+	if err != nil {
+		return fmt.Errorf("invalid integer string %q: %w", str, err)
+	}
+	*fi = FlexInt(parsed)
+	return nil
+}
+
+
 type Prediction struct {
 	Object     int       `json:"object"`
 	ClassName  string    `json:"class_name"`
@@ -99,13 +136,14 @@ type Config struct {
 	EnableOutputStream            bool              `json:"enableOutputStream"`
 	OutputStreamAddr              string            `json:"outputStreamAddr"`
 	Motion                        struct {
+        EveryNthFrame             FlexInt  `json:"everyNthFrame"`
 		OnnxModel                 string   `json:"onnxModel"`
         OnnxModelsDir             string   `json:"onnxModelsDir"`
         OnnxLibDir                string   `json:"onnxLibDir"`
 		OnnxEnableCoreMl          bool     `json:"onnxEnableCoreMl"`
         OnnxEnableCuda            bool     `json:"onnxEnableCuda"`
         OnnxEnableDirectML        bool     `json:"onnxEnableDirectML"`
-        OnnxGPUDeviceID           int      `json:"onnxGPUDeviceID"`
+        OnnxGPUDeviceID           FlexInt  `json:"onnxGPUDeviceID"`
 		EmbeddedObjectScript      string   `json:"EmbeddedObjectScript"`
         OnnxScriptModel           string   `json:"onnxScriptModel"`
         OnnxEnableOpenVINO        bool     `json:"onnxEnableOpenVINO"`
@@ -114,8 +152,8 @@ type Config struct {
 		ConfidenceMinThreshold    float64  `json:"confidenceMinThreshold"`
 		LookForClasses            []string `json:"lookForClasses"`
 		NetworkObjectDetectServer string   `json:"networkObjectDetectServer"`
-		EventGap                  int      `json:"eventGap"`
-		PrebufferSeconds          int      `json:"prebufferSeconds"`
+		EventGap                  FlexInt  `json:"eventGap"`
+		PrebufferSeconds          FlexInt  `json:"prebufferSeconds"`
 	} `json:"motion"`
 	Video struct {
 		HiResPath     string `json:"hiResPath"`
@@ -177,6 +215,7 @@ type RuntimeConfig struct {
 	LastDispatchedEventID string
 	ActiveEventDispatched bool
     TotalStreamRestarts   int
+    EveryNthFrame         int
 }
 
 type IgnoreAreaClass struct {
@@ -422,6 +461,30 @@ func readConfig(path string) Config {
 	   os.Exit(1)
     }
 
+    // EveryNthFrame: must be >= 1; 0 or "" falls back to default everyNthFrame
+	if config.Motion.EveryNthFrame <= 0 {
+		runtimeConfig.EveryNthFrame = everyNthFrame
+	} else {
+        runtimeConfig.EveryNthFrame = int(config.Motion.EveryNthFrame)
+    }
+
+    // EventGap: must be >= 1 second; 0 or "" falls back to sensible default (e.g., 5s)
+	if config.Motion.EventGap <= 0 {
+		config.Motion.EventGap = 5
+	}
+
+	// PrebufferSeconds: cannot be negative (0 is valid if prebuffering is disabled)
+	if config.Motion.PrebufferSeconds < 0 {
+		Log("error", fmt.Sprintf("Error parsing config file: prebufferSeconds cannot be negative (got %d)", config.Motion.PrebufferSeconds))
+		os.Exit(1)
+	}
+
+	// OnnxGPUDeviceID: -2 (OpenVINO CPU), -1 (OpenVINO AUTO), or >= 0 (GPU index)
+	if config.Motion.OnnxGPUDeviceID < -2 {
+		Log("error", fmt.Sprintf("Error parsing config file: invalid onnxGPUDeviceID %d (must be >= -2)", config.Motion.OnnxGPUDeviceID))
+		os.Exit(1)
+	}
+    
 	if config.Motion.OnnxScriptModel == "" {
 		if strings.EqualFold(filepath.Base(config.Motion.EmbeddedObjectScript), "objectDetectServerCoral.py") {
 			config.Motion.OnnxScriptModel = "mobilenet_ssd_v2_coco_quant_postprocess_edgetpu.tflite"
@@ -529,6 +592,8 @@ func readConfig(path string) Config {
 	}
 	// Print the configuration properties.
 	Log("info", "******************** CONFIG ********************")
+    Log("info", fmt.Sprintf("Program version: %s", Version))
+    Log("info", fmt.Sprintf("Config file: %s", path))
 	Log("info", fmt.Sprintf("Print Debug: %s", config.PrintDebug))
 	Log("info", fmt.Sprintf("Device URL: %s", config.DeviceUrl))
 	Log("info", fmt.Sprintf("Lo-Res Param Bypass: Res: %dx%d FPS: %.2f", config.LoStreamParamBypass.Width, config.LoStreamParamBypass.Height, config.LoStreamParamBypass.FPS))
@@ -555,6 +620,7 @@ func readConfig(path string) Config {
 			Log("info", fmt.Sprintf("Motion PythonPath: %s", config.Motion.PythonPath))
 		}
 	}
+    Log("info", fmt.Sprintf("Motion EveryNthFrame: %d", runtimeConfig.EveryNthFrame))
 	Log("info", fmt.Sprintf("Motion Object Min Threshold: %f", config.Motion.ConfidenceMinThreshold))
 	Log("info", fmt.Sprintf("Motion LookForClasses: %v", config.Motion.LookForClasses))
 	Log("info", fmt.Sprintf("Motion Network Object Detect Server: %s", config.Motion.NetworkObjectDetectServer))
@@ -1256,7 +1322,7 @@ func initObjectDetector() func() {
 		   EnableCuda:      globalConfig.Motion.OnnxEnableCuda,
 		   EnableDirectML:  globalConfig.Motion.OnnxEnableDirectML,
 		   EnableOpenVINO:  globalConfig.Motion.OnnxEnableOpenVINO,
-		   OnnxGPUDeviceID: globalConfig.Motion.OnnxGPUDeviceID,
+		   OnnxGPUDeviceID: int(globalConfig.Motion.OnnxGPUDeviceID),
 	    })
 		if err != nil {
 			fmt.Println("[firescrew] Cannot init model:", err)
@@ -1352,20 +1418,23 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 		go endMotionEvent()
 	}
     
-	if predictFrameCounter%everyNthFrame == 0 {
+	if predictFrameCounter%runtimeConfig.EveryNthFrame == 0 {
 		if predictFrameCounter > 10000 {
 			predictFrameCounter = 0
 		}
 
-		var predict []Prediction
+        var predict []Prediction
 		var err error
+		var tookMs float64
 
 		if globalConfig.Motion.OnnxModel == "" {
+			timer := time.Now()
 			predict, err = objectPredict(rawFrame)
 			if err != nil {
 				Log("error", fmt.Sprintf("Error running objectPredict: %v", err))
 				return
 			}
+			tookMs = float64(time.Since(timer).Milliseconds())
 			performDetectionOnObject(nil, rgba, predict)
 		} else {
 			timer := time.Now()
@@ -1376,6 +1445,7 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 			}
             
 			took := time.Since(timer).Milliseconds()
+			tookMs = float64(took)
 			for _, object := range objects {
 
 				x1, y1, x2, y2 := object.X1, object.Y1, object.X2, object.Y2
@@ -1395,7 +1465,7 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 			performDetectionOnObject(rgba, resizedImage, predict)
 		}
 
-		calcInferenceStats(predict)
+		calcInferenceStats(tookMs)
 
 		if globalConfig.PrintDebug == "debug" && len(predict) > 0 && !runtimeConfig.ActiveEventDispatched {
 			go eventHandler("objects_predicted", Event{
@@ -1476,6 +1546,7 @@ func validateIgnoreAreas() bool {
 
 func main() {
 	ptime := prettyTimer.NewTimingStats()
+    Version = "1.0.0"
 
 	if handleCLIFlags() {
 		return
@@ -2083,7 +2154,7 @@ func startObjectDetector(scriptPath string) {
 		deviceBackend := "cpu"
 		deviceID := 0
 
-		deviceID = globalConfig.Motion.OnnxGPUDeviceID
+		deviceID = int(globalConfig.Motion.OnnxGPUDeviceID)
 		if globalConfig.Motion.OnnxEnableCuda {
             deviceBackend = "cuda"
         } else if globalConfig.Motion.OnnxEnableDirectML {
@@ -2313,6 +2384,50 @@ func sendToMQTT(topic string, message string, host string, port int, user string
 	return nil // Return nil if there were no errors
 }
 
+func calcInferenceStats(took float64) {
+	if took > float64(1000/runtimeConfig.EveryNthFrame) {
+		Log("warning", fmt.Sprintf("Inference took %fms, max ceiling should be: %dms", took, 1000/runtimeConfig.EveryNthFrame))
+	}
+
+	stats := InferenceStats{
+		Avg: took,
+		Min: took,
+		Max: took,
+	}
+
+	runtimeConfig.InferenceTimingBuffer = append(runtimeConfig.InferenceTimingBuffer, stats)
+
+	if len(runtimeConfig.InferenceTimingBuffer) >= interenceAvgInterval {
+		statsFinal := InferenceStats{
+			Min: math.MaxFloat64,
+			Max: 0,
+		}
+
+		for _, inferenceTime := range runtimeConfig.InferenceTimingBuffer {
+			statsFinal.Avg += inferenceTime.Avg
+			if inferenceTime.Min < statsFinal.Min {
+				statsFinal.Min = inferenceTime.Min
+			}
+			if inferenceTime.Max > statsFinal.Max {
+				statsFinal.Max = inferenceTime.Max
+			}
+		}
+
+		statsFinal.Avg = statsFinal.Avg / float64(len(runtimeConfig.InferenceTimingBuffer))
+
+		eventHandler("inference_avg", Event{
+			Type:         "inferencing_avg",
+			InferenceAvg: statsFinal.Avg,
+			InferenceMin: statsFinal.Min,
+			InferenceMax: statsFinal.Max,
+			Ceiling:      1000 / runtimeConfig.EveryNthFrame,
+		})
+		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
+
+		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
+	}
+}
+/*
 func calcInferenceStats(predict []Prediction) {
 	// Calculate avg of all predict times for this run
 	stats := InferenceStats{}
@@ -2376,6 +2491,7 @@ func calcInferenceStats(predict []Prediction) {
 		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
 	}
 }
+*/
 
 func endMotionEvent() {
 	Log("info", "MOTION_ENDED")

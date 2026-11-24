@@ -1,0 +1,24 @@
+services:
+  firescrew:
+    build: .
+    image: firescrew:latest
+    container_name: firescrew-service
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8040:8040"
+    command: ["config-cuda.json"]
+    volumes:
+      - ./config-cuda.json:/app/config-cuda.json
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

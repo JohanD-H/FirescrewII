@@ -22,7 +22,7 @@ $retentionDays  = 7                                                 # Keep exact
 
 # Define what level of information should be reported by the script, error are always shown!
 $doInfo         = $true                                             # Informational message
-$doDebug        = $true                                             # Debug messages
+$doDebug        = $false                                            # Debug messages
 
 # ==============================================================================
 

@@ -1,0 +1,21 @@
+services:
+  firescrew:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    build: .
+    image: firescrew:latest
+    container_name: firescrew-service
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8040:8040"
+    volumes:
+      - ./config.json:/app/config.json
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -23,7 +23,7 @@ RETENTION_DAYS=7
 
 # Logging verbosity
 DO_INFO=true
-DO_DEBUG=true
+DO_DEBUG=false
 
 # ==============================================================================
 

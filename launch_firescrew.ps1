@@ -1,4 +1,12 @@
+param (
+    [string]$Config = "config.json"
+)
+
 $FirescrewWeb = $null
+
+if ([string]::IsNullOrWhiteSpace($Config)) {
+    $Config = "config.json"
+}
 
 # 0. Clean up any orphaned firescrew instances from a previous session
 Get-Process -Name "firescrew" -ErrorAction SilentlyContinue | ForEach-Object {
@@ -9,7 +17,7 @@ Get-Process -Name "firescrew" -ErrorAction SilentlyContinue | ForEach-Object {
 Write-Host "[*] Launching Main AI Predictor Engine..."
 Start-Sleep -Seconds 1
 # 1. Launch the Main AI Predictor Engine and track its process
-$FirescrewMain = Start-Process -FilePath ".\firescrew.exe" -ArgumentList "config.json" -NoNewWindow -PassThru
+$FirescrewMain = Start-Process -FilePath ".\firescrew.exe" -ArgumentList $Config -NoNewWindow -PassThru
 
 # Wait 2 seconds to let the ONNX model load into memory cleanly
 #Start-Sleep -Seconds 2
