@@ -1,12 +1,12 @@
 param (
-    [string]$Config = "config.json"
+    [string]$Config = "./Configs/config.json"
 )
 
-$FirescrewWeb = $null
-
 if ([string]::IsNullOrWhiteSpace($Config)) {
-    $Config = "config.json"
+    $Config = "./Configs/config.json"
 }
+
+$FirescrewWeb = $null
 
 # 0. Clean up any orphaned firescrew instances from a previous session
 Get-Process -Name "firescrew" -ErrorAction SilentlyContinue | ForEach-Object {
@@ -40,6 +40,7 @@ try {
 
     # Keeps the script alive and monitors the background tasks
     while ($true) {
+        # Check for Ctrl+C keystroke
         if ([Console]::KeyAvailable) {
             $key = [Console]::ReadKey($true)
             if (($key.Modifiers -band [ConsoleModifiers]::Control) -and ($key.Key -eq [ConsoleKey]::C)) {

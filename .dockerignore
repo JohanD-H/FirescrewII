@@ -1,11 +1,14 @@
-aider*
+.aider*
 .DS_Store
 .git
 .venv
 .vscode/
+benchmark/Data
+doc
 docker/
 extras
 legacy
+media
 rec
 __pycache__
 demoStream/samples/test*
@@ -21,6 +24,4 @@ demoStream/samples/test*
 /lib/windows_*
 /lib/osx_*
 firescrew
-firescrew.exe
-build-firescrew.sh
 Thumbs.db

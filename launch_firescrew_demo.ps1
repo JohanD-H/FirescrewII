@@ -1,3 +1,11 @@
+param (
+    [string]$Config = "./demoStream/demoConfig.json"
+)
+
+if ([string]::IsNullOrWhiteSpace($Config)) {
+    $Config = "./demoStream/demoConfig.json"
+}
+
 $FirescrewWeb = $null
 
 # 0. Clean up any orphaned firescrew instances from a previous session
@@ -7,7 +15,8 @@ Get-Process -Name "firescrew" -ErrorAction SilentlyContinue | ForEach-Object {
 }
 
 Write-Host "[*] Launching Main AI Predictor Engine..."
-$FirescrewMain = Start-Process -FilePath ".\firescrew.exe" -ArgumentList "./demoStream/demoConfig.json" -NoNewWindow -PassThru
+Start-Sleep -Seconds 1
+$FirescrewMain = Start-Process -FilePath ".\firescrew.exe" -ArgumentList $Config -NoNewWindow -PassThru
 
 #Start-Sleep -Seconds 2
 
@@ -23,6 +32,7 @@ try {
     #Write-Output "[SYSTEM] Main feed active on :8040 | WebUI History dashboard running at http://localhost:8080"
     Write-Output "[SYSTEM] Keep this window open. Press Ctrl+C to terminate everything cleanly.`n"
 
+    # Keeps the script alive and monitors the background tasks
     while ($true) {
         # Check for Ctrl+C keystroke
         if ([Console]::KeyAvailable) {
@@ -48,11 +58,11 @@ try {
 }
 finally {
     [Console]::TreatControlCAsInput = $origTreatCtrlC
+    # Guarantees cleanup even if the script loops or errors out
     Write-Host "[*] Executing final structural cleanup..."
-
+    Start-Sleep -Seconds 1
     foreach ($proc in @($FirescrewMain, $FirescrewWeb)) {
         if ($proc -and -not $proc.HasExited) {
-            # /T kills child processes (python.exe, ffmpeg.exe) as well as firescrew.exe
             & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
         }
     }

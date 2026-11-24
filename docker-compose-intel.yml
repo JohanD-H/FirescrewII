@@ -12,8 +12,9 @@ services:
     ports:
       - "8080:8080"
       - "8040:8040"
+    command: ["./Configs/config-cpu.json"]
     volumes:
-      - ./config.json:/app/config.json
+      - ./Configs/config-cpu.json:/app/Configs/config-cpu.json
     logging:
       driver: "json-file"
       options:

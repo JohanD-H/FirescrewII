@@ -60,12 +60,28 @@ fi
 
 [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] Event type: '$EVENT_TYPE'"
 
+# Helper to check if an audio output device/server is available
+has_audio_device() {
+    # Native macOS always has audio output
+    [[ "$DISTRO" == "macos" ]] && return 0
+    # Linux ALSA sound cards present
+    [[ -d /dev/snd ]] && [[ -n "$(ls -A /dev/snd 2>/dev/null)" ]] && return 0
+    # PulseAudio or PipeWire socket active (e.g., WSLg or desktop Linux)
+    [[ -n "$PULSE_SERVER" || -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native" || -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ]] && return 0
+    return 1
+}
+
 # Helper to play audio files cross-platform (Linux ALSA/Pulse/FFmpeg or macOS)
 play_audio() {
     local file="$1"
     if [[ ! -f "$file" ]]; then
         echo "[SCRIPT ERROR] Audio file not found: $file"
         return 1
+    fi
+
+    if ! has_audio_device; then
+        [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] No audio device available (headless/container); skipping $file."
+        return 0
     fi
 
     # On WSL or Fedora, prefer paplay first to route cleanly through WSLg PulseAudio
@@ -92,6 +108,11 @@ play_audio() {
 # Helper for Text-to-Speech
 speak_text() {
     local text="$1"
+    if ! has_audio_device; then
+        [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] No audio device available (headless/container); skipping TTS."
+        return 0
+    fi
+
     if command -v espeak-ng >/dev/null 2>&1; then
         espeak-ng "$text"
     elif command -v espeak >/dev/null 2>&1; then

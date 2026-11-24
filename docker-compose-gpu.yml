@@ -7,9 +7,9 @@ services:
     ports:
       - "8080:8080"
       - "8040:8040"
-    command: ["config-cuda.json"]
+    command: ["./Configs/config-cuda.json"]
     volumes:
-      - ./config-cuda.json:/app/config-cuda.json
+      - ./Configs/config-cuda.json:/app/Configs/config-cuda.json
     deploy:
       resources:
         reservations:
