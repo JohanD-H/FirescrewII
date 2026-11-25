@@ -124,6 +124,7 @@ type Prediction struct {
 type Config struct {
 	CameraName                    string            `json:"cameraName"`
     PrintDebug                    LogLevel          `json:"printDebug"`
+    StatisticsInterval            FlexInt           `json:"statisticsInterval"`
 	DeviceUrl                     string            `json:"deviceUrl"`
 	LoStreamParamBypass           StreamParams      `json:"loStreamParamBypass"`
 	HiResDeviceUrl                string            `json:"hiResDeviceUrl"`
@@ -136,52 +137,52 @@ type Config struct {
 	EnableOutputStream            bool              `json:"enableOutputStream"`
 	OutputStreamAddr              string            `json:"outputStreamAddr"`
 	Motion                        struct {
-        EveryNthFrame             FlexInt  `json:"everyNthFrame"`
-		OnnxModel                 string   `json:"onnxModel"`
-        OnnxModelsDir             string   `json:"onnxModelsDir"`
-        OnnxLibDir                string   `json:"onnxLibDir"`
-		OnnxEnableCoreMl          bool     `json:"onnxEnableCoreMl"`
-        OnnxEnableCuda            bool     `json:"onnxEnableCuda"`
-        OnnxEnableDirectML        bool     `json:"onnxEnableDirectML"`
-        OnnxGPUDeviceID           FlexInt  `json:"onnxGPUDeviceID"`
-		EmbeddedObjectScript      string   `json:"EmbeddedObjectScript"`
-        OnnxScriptModel           string   `json:"onnxScriptModel"`
-        OnnxEnableOpenVINO        bool     `json:"onnxEnableOpenVINO"`
-        OnnxEnableWebGPU          bool     `json:"onnxEnableWebGPU"`
-		PythonPath                string   `json:"pythonPath"`
-		ConfidenceMinThreshold    float64  `json:"confidenceMinThreshold"`
-		LookForClasses            []string `json:"lookForClasses"`
-		NetworkObjectDetectServer string   `json:"networkObjectDetectServer"`
-		EventGap                  FlexInt  `json:"eventGap"`
-		PrebufferSeconds          FlexInt  `json:"prebufferSeconds"`
+        EveryNthFrame             FlexInt           `json:"everyNthFrame"`
+		OnnxModel                 string            `json:"onnxModel"`
+        OnnxModelsDir             string            `json:"onnxModelsDir"`
+        OnnxLibDir                string            `json:"onnxLibDir"`
+		OnnxEnableCoreMl          bool              `json:"onnxEnableCoreMl"`
+        OnnxEnableCuda            bool              `json:"onnxEnableCuda"`
+        OnnxEnableDirectML        bool              `json:"onnxEnableDirectML"`
+        OnnxGPUDeviceID           FlexInt           `json:"onnxGPUDeviceID"`
+		EmbeddedObjectScript      string            `json:"EmbeddedObjectScript"`
+        OnnxScriptModel           string            `json:"onnxScriptModel"`
+        OnnxEnableOpenVINO        bool              `json:"onnxEnableOpenVINO"`
+        OnnxEnableWebGPU          bool              `json:"onnxEnableWebGPU"`
+		PythonPath                string            `json:"pythonPath"`
+		ConfidenceMinThreshold    float64           `json:"confidenceMinThreshold"`
+		LookForClasses            []string          `json:"lookForClasses"`
+		NetworkObjectDetectServer string            `json:"networkObjectDetectServer"`
+		EventGap                  FlexInt           `json:"eventGap"`
+		PrebufferSeconds          FlexInt           `json:"prebufferSeconds"`
 	} `json:"motion"`
 	Video struct {
-		HiResPath                 string   `json:"hiResPath"`
-		RecodeTsToMp4             bool     `json:"recodeTsToMp4"`
-		OnlyRemuxMp4              bool     `json:"onlyRemuxMp4"`
-        EnableWebUI               bool     `json:"enableWebUI"`
-		WebUIAddr                 string   `json:"webUIAddr"`
-        WebUIDir                  string   `json:"webUIDir"`
-        LoStreamFrameDivisor      FlexInt  `json:"loStreamFrameDivisor"`
+		HiResPath                 string            `json:"hiResPath"`
+		RecodeTsToMp4             bool              `json:"recodeTsToMp4"`
+		OnlyRemuxMp4              bool              `json:"onlyRemuxMp4"`
+        EnableWebUI               bool              `json:"enableWebUI"`
+		WebUIAddr                 string            `json:"webUIAddr"`
+        WebUIDir                  string            `json:"webUIDir"`
+        LoStreamFrameDivisor      FlexInt           `json:"loStreamFrameDivisor"`
 	} `json:"video"`
 	Events struct {
 		Mqtt struct {
-			Host  string `json:"host"`
-			Port  int    `json:"port"`
-			User  string `json:"user"`
-			Pass  string `json:"pass"`
-			Topic string `json:"topic"`
+			Host                  string            `json:"host"`
+			Port                  int               `json:"port"`
+			User                  string            `json:"user"`
+			Pass                  string            `json:"pass"`
+			Topic                 string            `json:"topic"`
 		}
 		Slack struct {
-			Url string `json:"url"`
+			Url                   string            `json:"url"`
 		}
-		ScriptPath string `json:"scriptPath"`
-		Webhook    string `json:"webhookUrl"`
+		ScriptPath                string            `json:"scriptPath"`
+		Webhook                   string            `json:"webhookUrl"`
 	} `json:"events"`
 	Notifications struct {
-		EnablePushoverAlerts bool   `json:"enablePushoverAlerts"`
-		PushoverAppToken     string `json:"pushoverAppToken"`
-		PushoverUserKey      string `json:"pushoverUserKey"`
+		EnablePushoverAlerts      bool              `json:"enablePushoverAlerts"`
+		PushoverAppToken          string            `json:"pushoverAppToken"`
+		PushoverUserKey           string            `json:"pushoverUserKey"`
 	} `json:"notifications"`
 }
 
@@ -233,6 +234,7 @@ type RuntimeConfig struct {
 	ActiveEventDispatched bool
 	EveryNthFrame         int
 	LoStreamFrameDivisor  int
+    StatisticsInterval    int
 	Statistics            RuntimeStats
 }
 
@@ -553,10 +555,18 @@ func readConfig(path string) Config {
         runtimeConfig.EveryNthFrame = int(config.Motion.EveryNthFrame)
     }
 
+    // LoStreamFrameDivisor: must be >= 1; <= 0 or "" falls back to default LoStreamFrameDivisor
     if config.Video.LoStreamFrameDivisor <= 0 {
 	   runtimeConfig.LoStreamFrameDivisor = 2 // preserves your current mod(n\,2) behavior
     } else {
 	   runtimeConfig.LoStreamFrameDivisor = int(config.Video.LoStreamFrameDivisor)
+    }
+
+    // StatisticsInterval: must be >= 1 minute; <=0 or "" falls back to default 1 minute
+	if config.StatisticsInterval <= 0 {
+		runtimeConfig.StatisticsInterval = 1
+	} else {
+        runtimeConfig.StatisticsInterval = int(config.StatisticsInterval)
     }
 
     // EventGap: must be >= 1 second; 0 or "" falls back to sensible default (e.g., 5s)
@@ -686,6 +696,7 @@ func readConfig(path string) Config {
     Log("info", fmt.Sprintf("Program version: %s", Version))
     Log("info", fmt.Sprintf("Config file: %s", path))
 	Log("info", fmt.Sprintf("Print Debug: %s", config.PrintDebug))
+    Log("info", fmt.Sprintf("Statistics Interval: %d minute(s)", runtimeConfig.StatisticsInterval))
 	Log("info", fmt.Sprintf("Device URL: %s", config.DeviceUrl))
 	Log("info", fmt.Sprintf("Lo-Res Param Bypass: Res: %dx%d FPS: %.2f", config.LoStreamParamBypass.Width, config.LoStreamParamBypass.Height, config.LoStreamParamBypass.FPS))
 	Log("info", fmt.Sprintf("Hi-Res Param Bypass: Res: %dx%d FPS: %.2f", config.HiStreamParamBypass.Width, config.HiStreamParamBypass.Height, config.HiStreamParamBypass.FPS))
@@ -1684,19 +1695,36 @@ func startStatsReporter(interval time.Duration) {
 				totAvg = totSnap.InferenceSumMs / float64(totSnap.InferenceCount)
 			}
 
+            intInf := fmt.Sprintf("(avg: %5.1fms, min: %5.1fms, max: %5.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
+            totInf := fmt.Sprintf("(avg: %5.1fms)", totAvg)
+
+            Log("notice", fmt.Sprintf("\n"+
+               "Statistics: Up Time: %s,\n"+
+	           "            Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n"+
+	           "    Totals: Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n\n"+
+               "            Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %4d,\n"+
+	           "    Totals: Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %4d, GO Routines: %4d",
+               uptime,
+               intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
+               totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
+               intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
+               totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
+            ))
+
+            /*
 			Log("notice", fmt.Sprintf("\n"+
 				"Statistics: Up Time: %s,\n"+
-                "            Frames Processed: %d, Inference Count: %d (avg: %.1fms, min: %.1fms, max: %.1fms), Inference Warnings: %d,\n"+
-                "    Totals: Frames Processed: %d, Inference Count: %d (avg: %.1fms),    Inference Warnings: %d,\n"+
-                "            Objects Detected: %d, Motion Events: %d, Stream Restarts: %d,\n"+
-                "    Totals: Objects Detected: %d, Motion Events: %d, Stream Restarts: %d, GO Routines: %d",
+                "            Frames Processed: %6d, Inference Count: %6d (avg: %.1fms, min: %.1fms, max: %.1fms), Inference Warnings: %5d,\n"+
+                "    Totals: Frames Processed: %6d, Inference Count: %6d (avg: %.1fms),    Inference Warnings: %5d,\n"+
+                "            Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %5d,\n"+
+                "    Totals: Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %5d,    GO Routines: %5d",
 				uptime, 
                 intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs, intSnap.InferenceWarnings,
 				totSnap.FramesProcessed, totSnap.InferenceCount, totAvg, totSnap.InferenceWarnings,
                 intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
 				totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
 			))
-            /*
+
 			Log("notice", fmt.Sprintf(
 				"Stats | Frames: %d | Inference: %d (avg: %.1fms, min: %.1fms, max: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d || Totals (up %s) | Frames: %d | Inf: %d (avg: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d | Goroutines: %d",
 				intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs,
@@ -1778,7 +1806,8 @@ func main() {
 		}()
 	}
     
-    startStatsReporter(1 * time.Minute)
+    //startStatsReporter(1 * time.Minute)
+    startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
 
 	frameChannel := make(chan FrameMsg)
 	startRTSPWorkers(frameChannel)
@@ -1942,6 +1971,8 @@ predictionLoop:
 				Filename: filepath.Join(globalConfig.Video.HiResPath, runtimeConfig.MotionVideo.VideoFile),
 			}
 
+            runtimeConfig.Statistics.RecordMotionEvent()
+            
 			eventHandler("motion_start", Event{
 	           Type:                "motion_started",
 	           Timestamp:           now,
