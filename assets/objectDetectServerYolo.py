@@ -66,15 +66,35 @@ def configure_ort_provider(provider_name: str, provider_options=None):
     try:
         import onnxruntime as ort
 
-        # Dynamically register WebGPU plugin EP if installed via onnxruntime-ep-webgpu
-        if provider_name == "WebGpuExecutionProvider" and provider_name not in ort.get_available_providers():
+        # Handle Plugin Execution Providers (such as WebGpuExecutionProvider) via OrtEpDevice API
+        if provider_name == "WebGpuExecutionProvider":
             try:
                 import onnxruntime_ep_webgpu
                 ep_path = onnxruntime_ep_webgpu.get_library_path()
                 ort.register_execution_provider_library(provider_name, ep_path)
             except Exception as reg_err:
-                log("debug", f"WebGPU plugin registration skipped: {reg_err}")
+                log("warning", f"WebGPU plugin registration failed: {reg_err}. Falling back to CPU.")
+                return
 
+            webgpu_devices = [d for d in ort.get_ep_devices() if d.ep_name == provider_name]
+            if not webgpu_devices:
+                log("warning", f"{provider_name} registered, but no WebGPU devices were found. Falling back to CPU.")
+                return
+
+            # Warm up once so Ultralytics initializes predictor.model.session
+            dummy = np.zeros((640, 640, 3), dtype=np.uint8)
+            model(dummy, device="cpu", verbose=False)
+
+            if hasattr(model.predictor, "model") and hasattr(model.predictor.model, "session"):
+                target_idx = args.device_id if 0 <= args.device_id < len(webgpu_devices) else 0
+                sess_opts = ort.SessionOptions()
+                sess_opts.add_provider_for_devices([webgpu_devices[target_idx]], provider_options or {})
+                sess_opts.log_severity_level = 3
+                model.predictor.model.session = ort.InferenceSession(args.model, sess_options=sess_opts)
+                log("info", f"Active ONNX Plugin provider: {provider_name} (device index={target_idx})")
+            return
+
+        # Standard built-in execution providers (DML, OpenVINO, CoreML)
         available = ort.get_available_providers()
         if provider_name not in available:
             log("warning", f"{provider_name} not available in ONNX Runtime {available}. Falling back to CPU.")

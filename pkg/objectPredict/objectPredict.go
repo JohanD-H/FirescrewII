@@ -225,6 +225,8 @@ func (c *Client) initSession() (ModelSession, error) {
 	libDir := filepath.Dir(c.LibPath)
 	if runtime.GOOS == "windows" {
 		_ = os.Setenv("PATH", libDir+";"+os.Getenv("PATH"))
+	} else if runtime.GOOS == "linux" && (c.EnableCuda || c.EnableOpenVINO) {
+		ensureLinuxLibPath(libDir)
 	}
 
 	onnx.SetSharedLibraryPath(c.LibPath)

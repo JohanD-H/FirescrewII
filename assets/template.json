@@ -5,24 +5,14 @@
     "_comment": "Low resolution camera URL, used for detection/recognition",
     "_note": "Remove username:password@ if not needed",
     "deviceUrl": "rtsp://username:password@127.0.0.1:8553/lo",
-    
     "_comment": "With some cameras ffprobe may not return the correct resolution, you can use this to bypass it.",
-    "loStreamParamBypass": {
-        "width": 0,
-        "height": 0,
-        "fps": 0
-    },
+    "loStreamParamBypass": { "width": 0, "height": 0, "fps": 0 },
     
     "_comment": "High resolution camera URL, used for recording",
     "_note": "Remove username:password@ if not needed",
     "hiResDeviceUrl": "rtsp://username:password@127.0.0.1:8554/hi",
-    
     "_comment": "With some cameras ffprobe may not return the correct resolution, you can use this to bypass it.",
-    "hiStreamParamBypass": {
-        "width": 0,
-        "height": 0,
-        "fps": 0
-    },
+    "hiStreamParamBypass": { "width": 0, "height": 0, "fps": 0 },
     
     "_comment": "If true, modelFile and modelConfig dont need to be specified as the embedded version of SSDMobileNetV1 will be used.",
     "useEmbeddedSSDMobileNetV1Model": false,
@@ -31,9 +21,12 @@
     "_comment": "Path to the .pbtxt file of the model configuration.",
     "modelConfig": "",
 
-    "_note": "Lowest class to report, must be: error(=true), warning, event, notice, info, or debug(=false), being the lowest!",
-    "printDebug": "debug",
- 
+    "_comment": "Lowest class to report, must be: error(=true), warning, event, notice, info, or debug(=false), debug being the lowest!",
+    "printDebug": "info",
+    
+    "_comment": "How often to report Statistics in Minutes! A value < 1, resolves to 1 minute!",
+    "statisticsInterval": 1,
+
     "video": {
         "_comment": "Path where recorded images/video is stored",
         "hiResPath": "./rec/hi",
@@ -48,14 +41,23 @@
         "_comment": "enableWebUI true causes firescrew to automatically start the WebUI on webUIAddr!",
         "_note": "Set enableWebUI false, to start the WebUI externally, command: 'firescrew -s <hiResPath> <addr> <(optional)config json>'",
         "enableWebUI": true,
-        "webUIAddr": ":8080"
+        "_comment": "<IP>:<PORT> to use for the WebUI, default: 0.0.0.0:8080",
+        "webUIAddr": ":8080",
+        "_comment": "What directory to find the static HTML files in",
+        "webUIDir": "./static",
 
+        "_commend": "Controls how many raw frames FFmpeg decodes and sends to Go (cuts PNG encode/decode + motion CPU). Suggested value 2-5",
+        "loStreamFrameDivisor": 2
     },
     
     "motion": {
-        "_note": "Can bump this between 0.55 - 0.75 depending on how much sensitivity is needed!",
-        "confidenceMinThreshold": 0.3,
+        "_commend": "Process every Nth frame, 1 = every frame, 2 - every other frame, etc. Obviously 2, reduces CPU/GPU by half..",
+        "_note": "Controls how often ONNX inference runs on frames where motion was already detected.",
+        "everyNthFrame": 1,
         
+        "_note": "Can bump this between 0.55 - 0.75 depending on how much sensitivity is needed!",
+        "confidenceMinThreshold": 0.55,
+                
         "_note": "Valid classes are:",
         "_note": "person, bicycle, car, motorcycle, airplane, bus, train, truck, boat",
         "_note": "traffic light, fire hydrant, stop sign, parking meter, bench, bird, cat, dog, horse",
@@ -68,37 +70,43 @@
         "_note": "clock, vase, scissors, teddy bear, hair drier, toothbrush",
         "lookForClasses": ["car", "truck", "person", "bicycle", "motorcycle", "bus", "cat", "dog", "bird"],
         
-        "_note": "Any yolo... version 8, 11 or 26 works!",
-        "_ignore onnxModel": "yolov8n",
-        "_ignore onnxModel": "yolo11s_640",
+        "_comment": "Any yolo... version 8, 11 or 26 works, these models are dynamically loaded at startup!",
         "onnxModel": "yolo26s",
-
-        "_comment": "Default is models directory under the directory where firescrew.exe is loaded from. Dynamically loaded at startup",
-        "_ignore onnxModelsDir": "./models",
+        "_comment": "Default is models directory under the directory where forescrew.exe is loaded from!",
+        "onnxModelsDir": "./Models/models.v26",
         
-        "_comment": "Default is lib/xxxx directory under the directory where firescrew.exe is loaded from. Dynamically loaded at startup!",
+        "_comment": "Default is lib/xxxx directory under the directory where forescrew.exe is loaded from!",
         "_note": "lib/linux_amd64_cpu           - Linux x64 AMD/Intel: Use CPU",
         "_note": "lib/linux_amd64_gpu_cuda      - Linux x64 AMD/Intel: Use Nvidia GPU, requires CUDA Toolkit & cuDNN installed",
+        "_note": "lib/linux_amd64_openvino      - Linux x64 AMD/Intel: Use OpenVino",
         "_note": "lib/linux_arm64_cpu           - Linux x64 ARM: Use CPU",
-        "_note": "lib/osx_arm64                 - OSX ARM64: Use CPU/CoreML",
-        "_note": "lib/windows_amd64_cpu         - Windows x64 AMD/Intel: Use CPU",
-        "_note": "lib/windows_amd64_gpu_cuda    - Windows x64 AMD/Intel: Nvidia GPU, requires CUDA Toolkit & cuDNN installed",
-        "_note": "lib/windows_amd64_gpu_dml     - Windows x64 AMD/Intel: DirectML GPU acceleration (standard in Windows 11)",   
-        "_ignore onnxLibDir": "./lib",
+        "_note": "lib/osx_arm                   - OSX ARMx: Use CPU (need osx license to get to SDK for other versions)",
+        "_note": "lib/windows_amd64_cpu         - windows x64 AMD/Intel: Use CPU",
+        "_note": "lib/windows_amd64_gpu_cuda    - Windows x64 AMD/Intel: Use Nvidia GPU, requires CUDA Toolkit & cuDNN installed",
+        "_note": "lib/windows_amd64_dml         - Windows x64 AMD/Intel: Use DirectML, requires DirectML.dll which comes standard with latest Windows versions",
+        "_note": "lib/windows_amd64_openvino    - Windows x64 AMD/Intel: Use OpenVino",   
+        "onnxLibDir": "./lib",
         
-        "_comment": "Use CUDA",
-        "_ignore onnxEnableCuda": false,
-        
-        "_comment": "Use DirectML",
+        "_comment": "Use CUDA, for device id onnxGPUDeviceID is used!",
+        "onnxEnableCuda": false,
+                
+        "_comment": "Use DirectML, Windows only",
         "onnxEnableDirectML": false,
         
         "_comment": "Linux users: pip install ultralytics onnxruntime-openvino",
         "_comment": "Windows users: pip install ultralytics onnxruntime-directml",
         "_comment": "Use OpenVino, Windows/Linux, also set onnxGPUDeviceId!",
-        "onnxEnableOpenVINO": true,
+        "onnxEnableOpenVINO": false,
+        
+        "_comment": "Linux users: pip install ultralytics onnxruntime-webgpu",
+        "_comment": "Windows users: pip install ultralytics onnxruntime-webgpu",
+        "_comment": "Use WebGPU, Windows/Linux, this only works when using 'embeddedObjectScript': './assets/objectDetectServerYolo.py'!",
+        "onnxEnableWebGPU": false,
 
-        "_note": "Use OpenVino: Device ID to use, or set to -1 for AUTO detect (and -2 to use CPU)!",
-        "_ignore onnxGPUDeviceID": 0,
+        "_note": "Use onnxEnableCoreMl, better performance on Apple Silicon macOS",
+        "onnxEnableCoreMl": false,
+        
+        "_note": "GPU Device ID to use. If OpenVino: set to -1 for AUTO detect (or -2 to use CPU)!",
         "onnxGPUDeviceID": -1,
   
         "_comment": "For external object detection, don't forget to also set networkObjectDetectServer if needed!",
@@ -113,50 +121,59 @@
         "_note": "Use onnxEnableCoreMl, better performance on Apple Silicon macOS",
         "onnxEnableCoreMl": false,
 
+        "_comment": "For external object detection, don't forget to also set networkObjectDetectServer if needed!",
+        "_ignore embeddedObjectScript": "./assets/objectDetectServerYolo.py",
+        "_note": "If python is not found, add (with proper directory path)",
+        "_ignore pythonPath": "c:/python",
+        "onnxScriptModel": "./models.v26/yolo26s.onnx",
+        
         "_comment": "Default ('networkObjectDetectServer': '' and EmbeddedObjectScript set): Runs locally on 127.0.0.1:8555.",
         "_comment": "Port conflict ('networkObjectDetectServer': '127.0.0.1:9001' EmbeddedObjectScript set): Runs locally on 127.0.0.1:9001.",
         "_comment": "Remote AI server ('networkObjectDetectServer': '192.168.1.50:8555' with 'EmbeddedObjectScript': ''):",
         "_comment": " Connects to 192.168.1.50:8555 and uses a (dedicated) remote machine for object detection.",
         "networkObjectDetectServer": "",
-
+        
         "_comment": "Number of seconds to prebuffer before the motion event.",
         "prebufferSeconds": 5,
         "_comment": "Gap between events in seconds.",
-        "eventGap": 10
+        "eventGap": 15
     },
     
     "_note": "200.00 to 500.00   A value of 50.00 means a tiny pixel change (like a single branch swaying or a cloud passing), suggested 300.00!",
     "pixelMotionAreaThreshold": 0.00,
     
+    "_ignore pixelMotionAreaThreshold": 50.00,
     "_note": "Filters out stationary objects so they don't trigger constant alerts.",
     "_note": "For example, if a car is parked in your driveway and a tree branch sways nearby, the AI will still detect the parked car.",
     "_note": "However, because the car's center point isn't shifting by 50.0 pixels, Firescrew knows the car itself isn't moving and won't spam you with notifications.",
-    "objectCenterMovementThreshold": 50.0,
+    "_ignore objectCenterMovementThreshold": 50.0,
+    "objectCenterMovementThreshold": 25.0,
     
     "_note": "Acts as a physical size filter to ignore objects that are too far away or too small to care about.",
     "_note": "A value of 2000.0 means the bounding box drawn around the car or person must cover an area of at least 2,000 pixels",
     "_note": "(for scale, an object that is 40x50 pixels is exactly 2,000 pixels).",
-    "objectAreaThreshold": 2000.0,
+    "objectAreaThreshold": 1000.0,
+    "_ignore objectAreaThreshold": 2000.0,
     
     "_comment": "--- ZONE IGNORE AREA SETTINGS ---",
     "_comment": "--- PARAMETER ORDER ---",
     "_comment": "Format order: 'Top, Bottom, Left, Right'",
-    "_comment": "Coordinates used must be for low-resolution camera: Example width=640, height=480",
+    "_comment": "Assuming camera: width=640, height=480",
     "_comment": "0,0,0,0 is the Top-Left corner.",
     "_comment": "480,480,640,640 is the Bottom-Right corner.",
-    "_note": "See also ./getDimentions/getDimentions.html for help with coordinates!", 
-    "_note": "The webcam (port 8040) uses the LowRes camera!",
-    "_important": "When specifying ignore area classes, and when classes abut one another, make sure those classes overlap 8-10 pixels!",
-    "_important": "Using an 8-10 pixel overlap makes these classes much better ignored!",
+    "_note": "The webcam (port 8040) uses the LowRes camera.",
+    "_important": "When specifying ignore area classes, and when classes but one another, then make sure those classes overlap 8-10 pixes!",
+    "_important": "Using a 8-10 pixelp makes these classes much better ignore!",
     "ignoreAreasClasses": [
         {"class": ["template"], "name": "<box name>", "coordinates": "0,0,0,0"}
     ],
     
     "_comment": "Set streamDrawIgnoredAreas and enableOutputStream to true to see which areas are excluded from detection",
-    "streamDrawIgnoredAreas": false,
-    
-    "_comment": "Set enableOutputStream to true to stream the camera output on port 0.0.0.0:8040.",
-    "enableOutputStream": false,
+    "streamDrawIgnoredAreas": true,
+
+    "_comment": "Set enableOutputStream to true to stream the camera output, default on port 0.0.0.0:8040.",
+    "enableOutputStream": true,
+    "_comment": "Addtress to steam the camera output on <ip>:<port>, default: 0.0.0.0:8040.",
     "outputStreamAddr": ":8040",
     
     "_comment": "If you want to handle events.",
@@ -164,16 +181,15 @@
         "_comment": "Use the webhookUrl to connect to (for example) Home Assistant",
         "webhookUrl": "",
         
-        "_comment": "scriptPath may be a Powershell or Linux shell script, using .xx, or no extension, to cause automatic adjustment (windows=.ps1, linux=.sh)",
-        "scriptPath": "./eventHandler.xx",
+        "_comment": "scriptPath may be a Powershell or Linux shell script, using .xx causes automatic adjustment",
+        "scriptPath": "./Scripts/eventHandler.xx",
         
         "slack": {
-            "url": ""
-        },
+            "url": "" },
             
         "mqtt": {
-            "_ignore host": "://hivemq.com",
             "host": "",
+            "_example host": "://hivemq.com",
             "port": 1883,
             "user": "",
             "password": "",
@@ -185,6 +201,6 @@
     "notifications": {
         "enablePushoverAlerts": false,
         "pushoverAppToken": "",
-        "pushoverUserKey": ""
+        "pushoverUserKey" :""
     }
 }
