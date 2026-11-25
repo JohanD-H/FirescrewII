@@ -197,27 +197,43 @@ type InferenceStats struct {
 	Max float64
 }
 
+type StatCounters struct {
+	InferenceCount    int
+	InferenceSumMs    float64
+	InferenceMinMs    float64
+	InferenceMaxMs    float64
+	InferenceWarnings int
+	StreamRestarts    int
+	FramesProcessed   int
+	ObjectsDetected   int
+	MotionEvents      int
+}
+
+type RuntimeStats struct {
+	mu        sync.Mutex
+	StartTime time.Time
+	Interval  StatCounters
+	Total     StatCounters
+}
+
 type RuntimeConfig struct {
-	MotionTriggeredLast     time.Time      `json:"motionTriggredLast"`
-	MotionTriggered         bool           `json:"motionTriggered"`
-// MotionTriggeredChan chan bool           `json:"motionTriggeredChan"`
-	// MotionHiRecOn       bool            `json:"motionHiRecOn"`
-	HiResControlChannel     chan           RecordMsg
-	MotionVideo             VideoMetadata
-	MotionMutex             *sync.Mutex
-	TextFont                *truetype.Font
-	LoResStreamParams       StreamParams
-	HiResStreamParams       StreamParams
-	objectPredictConn       net.Conn
-	InferenceTimingBuffer   []InferenceStats
-	modelReady              bool
-	ObjectPredictClient     *ob.Client
-	CodecName               string
-	LastDispatchedEventID   string
-	ActiveEventDispatched   bool
-    TotalStreamRestarts     int
-    EveryNthFrame           int
-    LoStreamFrameDivisor    int
+	MotionTriggeredLast   time.Time `json:"motionTriggredLast"`
+	MotionTriggered       bool      `json:"motionTriggered"`
+	HiResControlChannel   chan RecordMsg
+	MotionVideo           VideoMetadata
+	MotionMutex           *sync.Mutex
+	TextFont              *truetype.Font
+	LoResStreamParams     StreamParams
+	HiResStreamParams     StreamParams
+	objectPredictConn     net.Conn
+	modelReady            bool
+	ObjectPredictClient   *ob.Client
+	CodecName             string
+	LastDispatchedEventID string
+	ActiveEventDispatched bool
+	EveryNthFrame         int
+	LoStreamFrameDivisor  int
+	Statistics            RuntimeStats
 }
 
 type IgnoreAreaClass struct {
@@ -274,7 +290,21 @@ type Event struct {
 	InferenceMin        float64         `json:"inference_min,omitempty"`
 	InferenceMax        float64         `json:"inference_max,omitempty"`
 	Ceiling             int             `json:"ceiling,omitempty"`
+	FramesProcessed     int             `json:"frames_processed,omitempty"`
+	InferenceCount      int             `json:"inference_count,omitempty"`
+	ObjectsDetected     int             `json:"objects_detected,omitempty"`
+	MotionEvents        int             `json:"motion_events,omitempty"`
+	InferenceWarnings   int             `json:"inference_warnings,omitempty"`
+	StreamRestarts      int             `json:"stream_restarts,omitempty"`
+	UptimeSeconds       int64           `json:"uptime_seconds,omitempty"`
+	TotalFrames         int             `json:"total_frames,omitempty"`
+	TotalInferences     int             `json:"total_inferences,omitempty"`
+	TotalObjects        int             `json:"total_objects,omitempty"`
+	TotalMotionEvents   int             `json:"total_motion_events,omitempty"`
+	TotalWarnings       int             `json:"total_warnings,omitempty"`
+	TotalRestarts       int             `json:"total_restarts,omitempty"`
 }
+
 
 var lastPositions = []TrackedObject{}
 var globalConfig Config
@@ -329,6 +359,59 @@ func (l *LogLevel) UnmarshalJSON(data []byte) error {
 	}
 	*l = LogLevel(s)
 	return nil
+}
+
+func (s *RuntimeStats) RecordFrame() {
+	s.mu.Lock()
+	s.Interval.FramesProcessed++
+	s.Total.FramesProcessed++
+	s.mu.Unlock()
+}
+
+func (s *RuntimeStats) RecordInference(tookMs float64, warning bool, detectedCount int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Update 1-minute interval stats
+	if s.Interval.InferenceCount == 0 || tookMs < s.Interval.InferenceMinMs {
+		s.Interval.InferenceMinMs = tookMs
+	}
+	if tookMs > s.Interval.InferenceMaxMs {
+		s.Interval.InferenceMaxMs = tookMs
+	}
+	s.Interval.InferenceSumMs += tookMs
+	s.Interval.InferenceCount++
+	s.Interval.ObjectsDetected += detectedCount
+
+	// Update lifetime total stats
+	if s.Total.InferenceCount == 0 || tookMs < s.Total.InferenceMinMs {
+		s.Total.InferenceMinMs = tookMs
+	}
+	if tookMs > s.Total.InferenceMaxMs {
+		s.Total.InferenceMaxMs = tookMs
+	}
+	s.Total.InferenceSumMs += tookMs
+	s.Total.InferenceCount++
+	s.Total.ObjectsDetected += detectedCount
+
+	if warning {
+		s.Interval.InferenceWarnings++
+		s.Total.InferenceWarnings++
+	}
+}
+
+func (s *RuntimeStats) RecordStreamRestart() {
+	s.mu.Lock()
+	s.Interval.StreamRestarts++
+	s.Total.StreamRestarts++
+	s.mu.Unlock()
+}
+
+func (s *RuntimeStats) RecordMotionEvent() {
+	s.mu.Lock()
+	s.Interval.MotionEvents++
+	s.Total.MotionEvents++
+	s.mu.Unlock()
 }
 
 func byteOffsetToLineCol(data []byte, offset int64) (int, int) {
@@ -640,7 +723,7 @@ func readConfig(path string) Config {
 	Log("info", fmt.Sprintf("Object Area Threshold: %f", config.ObjectAreaThreshold))
 	Log("info", "Ignore Areas Classes:")
 	for _, ignoreAreaClass := range config.IgnoreAreasClasses {
-		Log("info", fmt.Sprintf("  Class: %v, Name: %s Coordinates: %s", ignoreAreaClass.Class, ignoreAreaClass.Name, ignoreAreaClass.Coordinates))
+		Log("info", fmt.Sprintf("  Class: %v, Name: %s, Coordinates: %s", ignoreAreaClass.Class, ignoreAreaClass.Name, ignoreAreaClass.Coordinates))
 	}
 	Log("info", fmt.Sprintf("Draw Ignored Areas: %t", config.StreamDrawIgnoredAreas))
 	Log("info", fmt.Sprintf("Enable Output Stream: %t", config.EnableOutputStream))
@@ -668,7 +751,8 @@ func readConfig(path string) Config {
 	}
 
 	runtimeConfig.TextFont = font
-    runtimeConfig.TotalStreamRestarts = 0
+    //runtimeConfig.Statistics.TotalStreamRestarts = 0
+    //runtimeConfig.TotalInferenceWarnings = 0
 
 	// Check if pushover tokens are provided if enabled
 	if config.Notifications.EnablePushoverAlerts {
@@ -1410,7 +1494,7 @@ func startRTSPWorkers(frameChannel chan FrameMsg) {
 			)
 			time.Sleep(5 * time.Second)
 			Log("warning", "Restarting HI RTSP feed")
-            runtimeConfig.TotalStreamRestarts++
+            runtimeConfig.Statistics.RecordStreamRestart()
 		}
 	}()
 
@@ -1422,7 +1506,7 @@ func startRTSPWorkers(frameChannel chan FrameMsg) {
 			}
 			time.Sleep(5 * time.Second)
 			Log("warning", "Restarting LO RTSP feed")
-            runtimeConfig.TotalStreamRestarts++
+            runtimeConfig.Statistics.RecordStreamRestart()
 		}
 	}()
 }
@@ -1492,7 +1576,7 @@ func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
 			performDetectionOnObject(rgba, resizedImage, predict)
 		}
 
-		calcInferenceStats(tookMs)
+		calcInferenceStats(tookMs, len(predict))
 
 		if globalConfig.PrintDebug == "debug" && len(predict) > 0 && !runtimeConfig.ActiveEventDispatched {
 			go eventHandler("objects_predicted", Event{
@@ -1520,6 +1604,8 @@ func processFrame(msg FrameMsg, imgLast *image.RGBA, ptime *prettyTimer.TimingSt
 
 	ptime.Start()
 
+    runtimeConfig.Statistics.RecordFrame()
+    
 	rgba, ok := msg.Frame.(*image.RGBA)
 	if !ok {
 		rgba = image.NewRGBA(msg.Frame.Bounds())
@@ -1571,6 +1657,84 @@ func validateIgnoreAreas() bool {
 	return valid
 }
 
+func startStatsReporter(interval time.Duration) {
+	runtimeConfig.Statistics.mu.Lock()
+	runtimeConfig.Statistics.StartTime = time.Now()
+	runtimeConfig.Statistics.mu.Unlock()
+
+	ticker := time.NewTicker(interval)
+	go func() {
+		for range ticker.C {
+			runtimeConfig.Statistics.mu.Lock()
+			intSnap := runtimeConfig.Statistics.Interval
+			totSnap := runtimeConfig.Statistics.Total
+			uptime := time.Since(runtimeConfig.Statistics.StartTime).Round(time.Second)
+
+			// Reset 1-minute counters in a single assignment
+			runtimeConfig.Statistics.Interval = StatCounters{}
+			runtimeConfig.Statistics.mu.Unlock()
+
+			intAvg := 0.0
+			if intSnap.InferenceCount > 0 {
+				intAvg = intSnap.InferenceSumMs / float64(intSnap.InferenceCount)
+			}
+
+			totAvg := 0.0
+			if totSnap.InferenceCount > 0 {
+				totAvg = totSnap.InferenceSumMs / float64(totSnap.InferenceCount)
+			}
+
+			Log("notice", fmt.Sprintf("\n"+
+				"Statistics: Up Time: %s,\n"+
+                "            Frames Processed: %d, Inference Count: %d (avg: %.1fms, min: %.1fms, max: %.1fms), Inference Warnings: %d,\n"+
+                "    Totals: Frames Processed: %d, Inference Count: %d (avg: %.1fms),    Inference Warnings: %d,\n"+
+                "            Objects Detected: %d, Motion Events: %d, Stream Restarts: %d,\n"+
+                "    Totals: Objects Detected: %d, Motion Events: %d, Stream Restarts: %d, GO Routines: %d",
+				uptime, 
+                intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs, intSnap.InferenceWarnings,
+				totSnap.FramesProcessed, totSnap.InferenceCount, totAvg, totSnap.InferenceWarnings,
+                intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
+				totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
+			))
+            /*
+			Log("notice", fmt.Sprintf(
+				"Stats | Frames: %d | Inference: %d (avg: %.1fms, min: %.1fms, max: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d || Totals (up %s) | Frames: %d | Inf: %d (avg: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d | Goroutines: %d",
+				intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs,
+				intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.InferenceWarnings, intSnap.StreamRestarts,
+				uptime,
+				totSnap.FramesProcessed, totSnap.InferenceCount, totAvg,
+				totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.InferenceWarnings, totSnap.StreamRestarts,
+				runtime.NumGoroutine(),
+			))
+            */
+            
+			ceilingMs := getInferenceCeilingMs()
+
+			go eventHandler("inference_avg", Event{
+				Type:              "inferencing_avg",
+				CameraName:        globalConfig.CameraName,
+				InferenceAvg:      intAvg,
+				InferenceMin:      intSnap.InferenceMinMs,
+				InferenceMax:      intSnap.InferenceMaxMs,
+				Ceiling:           int(math.Round(ceilingMs)),
+				FramesProcessed:   intSnap.FramesProcessed,
+				InferenceCount:    intSnap.InferenceCount,
+				ObjectsDetected:   intSnap.ObjectsDetected,
+				MotionEvents:      intSnap.MotionEvents,
+				InferenceWarnings: intSnap.InferenceWarnings,
+				StreamRestarts:    intSnap.StreamRestarts,
+				UptimeSeconds:     int64(uptime.Seconds()),
+				TotalFrames:       totSnap.FramesProcessed,
+				TotalInferences:   totSnap.InferenceCount,
+				TotalObjects:      totSnap.ObjectsDetected,
+				TotalMotionEvents: totSnap.MotionEvents,
+				TotalWarnings:     totSnap.InferenceWarnings,
+				TotalRestarts:     totSnap.StreamRestarts,
+			})
+		}
+	}()
+}
+
 func main() {
 	ptime := prettyTimer.NewTimingStats()
     Version = "1.0.0"
@@ -1613,6 +1777,8 @@ func main() {
 			}
 		}()
 	}
+    
+    startStatsReporter(1 * time.Minute)
 
 	frameChannel := make(chan FrameMsg)
 	startRTSPWorkers(frameChannel)
@@ -2411,6 +2577,33 @@ func sendToMQTT(topic string, message string, host string, port int, user string
 	return nil // Return nil if there were no errors
 }
 
+func calcInferenceStats(took float64, detectedCount int) {
+	ceilingMs := getInferenceCeilingMs()
+	isWarning := took > ceilingMs
+	if isWarning {
+		Log("warning", fmt.Sprintf("Inference took %.1fms, max ceiling should be: %.0fms", took, ceilingMs))
+	}
+
+	runtimeConfig.Statistics.RecordInference(took, isWarning, detectedCount)
+}
+
+func getInferenceCeilingMs() float64 {
+	fps := runtimeConfig.LoResStreamParams.FPS
+	if fps <= 0 {
+		fps = 10.0
+	}
+	divisor := runtimeConfig.LoStreamFrameDivisor
+	if divisor <= 0 {
+		divisor = 1
+	}
+	nth := runtimeConfig.EveryNthFrame
+	if nth <= 0 {
+		nth = 1
+	}
+	return 1000.0 / (fps / float64(divisor*nth))
+}
+
+/*
 func calcInferenceStats(took float64) {
 	// Calculate actual milliseconds budget between inferenced frames
 	fps := runtimeConfig.LoResStreamParams.FPS
@@ -2433,6 +2626,7 @@ func calcInferenceStats(took float64) {
 
 	if took > ceilingMs {
 		Log("warning", fmt.Sprintf("Inference took %.1fms, max ceiling should be: %.0fms", took, ceilingMs))
+        runtimeConfig.Statistics.InferenceWarnings++
 	}
 
 	stats := InferenceStats{
@@ -2468,13 +2662,12 @@ func calcInferenceStats(took float64) {
 			InferenceMax: statsFinal.Max,
 			Ceiling:      int(math.Round(ceilingMs)),
 		})
-		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
+		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, warnings: %d, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.Statistics.InferenceWarnings, runtimeConfig.Statistics.StreamRestarts))
 
 		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
 	}
 }
 
-/*
 func calcInferenceStats(took float64) {
 	if took > float64(1000/runtimeConfig.EveryNthFrame) {
 		Log("warning", fmt.Sprintf("Inference took %fms, max ceiling should be: %dms", took, 1000/runtimeConfig.EveryNthFrame))
