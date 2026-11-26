@@ -69,7 +69,13 @@ function Install-NuGetRuntime([string]$ExtractedRoot, [string]$Rid, [string]$Dst
 
     Write-Host "Extracting $Rid -> lib/$DstDir..."
     New-Item -ItemType Directory -Path $DstDir -Force | Out-Null
-    Get-ChildItem -Path $native -File | Where-Object { $_.Name -like "*.dll" -or $_.Name -like "*.so*" -or $_.Name -like "*.dylib*" -or $_.Name -eq "plugins.xml" } | Copy-Item -Destination $DstDir -Force
+    Get-ChildItem -Path $native -File | Where-Object {
+        ($_.Name -like "*.dll" -or $_.Name -like "*.so*" -or $_.Name -like "*.dylib*" -or $_.Name -eq "plugins.xml") -and
+        $_.Name -notlike "*_debug.dll" -and
+        $_.Name -notlike "*_paddle_*" -and
+        $_.Name -notlike "*_pytorch_*" -and
+        $_.Name -notlike "*_tensorflow_*"
+    } | Copy-Item -Destination $DstDir -Force
 
     # Resolve any Unix symlinks (NTFS reparse points or zip plain-text pointers)
     Get-ChildItem -Path $DstDir -File | ForEach-Object {

@@ -98,8 +98,11 @@
         "_comment": "Use OpenVino, Windows/Linux, also set onnxGPUDeviceId!",
         "onnxEnableOpenVINO": false,
         
-        "_comment": "Linux users: pip install ultralytics onnxruntime-webgpu",
-        "_comment": "Windows users: pip install ultralytics onnxruntime-webgpu",
+        "_comment": "Linux: May require: sudo dnf install -y python3.12 and python3 -m ensurepip --user --upgrade",
+        "_comment": "sudo ln -sf /usr/bin/python3.12 /usr/local/bin/python3 and python3 -m pip install --user --upgrade pip",
+        "_comment": "python3 -m pip install --user ultralytics onnx onnxruntime onnxruntime-ep-webgpu",
+        "_comment": "",
+        "_comment": "Windows: pip install ultralytics onnxruntime onnxruntime-ep-webgpu",
         "_comment": "Use WebGPU, Windows/Linux, this only works when using 'embeddedObjectScript': './assets/objectDetectServerYolo.py'!",
         "onnxEnableWebGPU": false,
 

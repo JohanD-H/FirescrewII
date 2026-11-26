@@ -104,6 +104,10 @@ install_nuget_runtime() {
 
     find "$nativeDir" -maxdepth 1 \( -type f -o -type l \) \
         \( -name "*.dll" -o -name "*.so*" -o -name "*.dylib*" -o -name "plugins.xml" \) \
+        ! -name "*_debug.dll" \
+        ! -name "*_paddle_*" \
+        ! -name "*_pytorch_*" \
+        ! -name "*_tensorflow_*" \
         -exec cp -a {} "${dstDir}/" \;
 
     (
@@ -134,7 +138,7 @@ install_pypi_cuda_wheel() {
     local packageName="$1"
     local majorPrefix="$2"
     local dstDir="$3"
-    local wheelPlatform="${4:-manylinux}" # "manylinux" for Linux x86_64, "win_amd64" for Windows x64
+    local wheelPlatform="${4:-manylinux}"
 
     mkdir -p "$dstDir"
 
@@ -146,7 +150,7 @@ install_pypi_cuda_wheel() {
     resolved=$(python3 - "$jsonFile" "$majorPrefix" "$wheelPlatform" <<'PY'
 import json, re, sys
 
-json_path, prefix, plat = sys.argv, sys.argv, sys.argv
+_, json_path, prefix, plat = sys.argv
 with open(json_path, "r", encoding="utf-8") as f:
     data = json.load(f)
 
@@ -204,6 +208,7 @@ PY
     fi
     echo "  Copied ${count} library file(s) from ${packageName}."
 }
+
 
 mkdir -p lib
 cd lib
