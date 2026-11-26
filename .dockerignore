@@ -16,6 +16,7 @@ demoStream/samples/test*
 *.exe
 *.csv
 *.odt
+*.old
 *.onnx
 *.pt
 *.tflite

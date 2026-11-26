@@ -9,6 +9,7 @@ doc
 docker/
 extras
 lib/
+lib.old/
 legacy
 models*/
 rec
@@ -20,6 +21,7 @@ demoStream/samples/test*
 *.csv
 *.json
 *.odt
+*.old
 *.onnx
 *.pt
 *.tflite
