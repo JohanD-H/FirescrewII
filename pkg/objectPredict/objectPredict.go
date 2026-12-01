@@ -374,8 +374,6 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 
 	// Resize the original image
 	resizedImage := image.NewRGBA(image.Rect(0, 0, newWidth, newHeight))
-	//draw.CatmullRom.Scale(resizedImage, resizedImage.Bounds(), imageObj, imageObj.Bounds(), draw.Over, nil)
-	// Replace draw.CatmullRom.Scale with draw.BiLinear.Scale
 	draw.BiLinear.Scale(resizedImage, resizedImage.Bounds(), imageObj, imageObj.Bounds(), draw.Over, nil)
 
 	// Calculate where to paste the resized image onto the black background

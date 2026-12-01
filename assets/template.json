@@ -36,7 +36,7 @@
         "recodeTsToMp4": true,
         "_comment": "Instead of doing re-encode, it will only remux the .mp4. This saves cpu usage and should work for most.",
         "_comment": " If you are unable to play the videos in the browser, set this to false.",
-        "onlyRemuxMp4": true
+        "onlyRemuxMp4": true,
         
         "_comment": "enableWebUI true causes firescrew to automatically start the WebUI on webUIAddr!",
         "_note": "Set enableWebUI false, to start the WebUI externally, command: 'firescrew -s <hiResPath> <addr> <(optional)config json>'",

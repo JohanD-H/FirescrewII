@@ -20,7 +20,6 @@ import (
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
-	"image/png"
 	"io"
 	"log"
 	"math"
@@ -306,7 +305,6 @@ type Event struct {
 	TotalWarnings       int             `json:"total_warnings,omitempty"`
 	TotalRestarts       int             `json:"total_restarts,omitempty"`
 }
-
 
 var lastPositions = []TrackedObject{}
 var globalConfig Config
@@ -658,25 +656,6 @@ func readConfig(path string) Config {
 		}
 	}
 
-	// The below of needs to test if onnxModel is blank AND embeddedObjectScript is blank, then error (and possibly enforce script name)!
-    if config.Motion.OnnxModel == "" {
-		if config.Motion.EmbeddedObjectScript == "" {
-			Log("error", "Error parsing config file: either onnxModel or embeddedObjectScript must be set")
-			os.Exit(1)
-		}
-
-		resolvedScript, err := resolveAssetPath(config.Motion.EmbeddedObjectScript)
-		if err != nil {
-			Log("error", fmt.Sprintf("Error parsing config file: %v", err))
-			os.Exit(1)
-		}
-		config.Motion.EmbeddedObjectScript = resolvedScript
-
-		if config.Motion.OnnxScriptModel == "" {
-			config.Motion.OnnxScriptModel = "yolo26n.onnx"
-		}
-	}
-
 	// Print helper to show configuration properties nicer.
     	withDetail := func(val any, detail string) string {
 		active := false
@@ -762,8 +741,6 @@ func readConfig(path string) Config {
 	}
 
 	runtimeConfig.TextFont = font
-    //runtimeConfig.Statistics.TotalStreamRestarts = 0
-    //runtimeConfig.TotalInferenceWarnings = 0
 
 	// Check if pushover tokens are provided if enabled
 	if config.Notifications.EnablePushoverAlerts {
@@ -832,6 +809,12 @@ func eventHandler(eventType string, eventData Event) {
 
 		if err := cmd.Start(); err != nil {
 			Log("error", fmt.Sprintf("Failed to start script: %s", err))
+		} else {
+			go func() {
+				if err := cmd.Wait(); err != nil {
+					Log("error", fmt.Sprintf("Script exited with error: %s", err))
+				}
+			}()
 		}
 	}
 
@@ -997,6 +980,127 @@ func (t *tailBuffer) String() string {
 }
 
 func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
+	jpegStart := []byte{0xFF, 0xD8}
+	jpegEnd := []byte{0xFF, 0xD9}
+
+	var cmdArgs []string
+	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
+		cmdArgs = []string{
+			"-rtsp_transport", "tcp",
+			"-timeout", "5000000", // 5-second socket timeout (microseconds)
+			"-analyzeduration", "1000000",
+			"-probesize", "1000000",
+			"-ec", "0",
+			"-i", rtspURL,
+		}
+	} else {
+		// Local file path simulation mode
+		cmdArgs = []string{
+			"-re",
+			"-stream_loop", "-1",
+			"-i", rtspURL,
+		}
+	}
+
+	divisor := runtimeConfig.LoStreamFrameDivisor
+	if divisor <= 0 {
+		divisor = 1
+	}
+
+	cmdArgs = append(cmdArgs,
+		"-nostats",
+		"-loglevel", "warning",
+		"-hide_banner",
+		"-vf", fmt.Sprintf("select=not(mod(n\\,%d))", divisor),
+		"-fps_mode", "vfr",
+		"-c:v", "mjpeg",
+		"-q:v", "4",
+		"-f", "image2pipe",
+		"-",
+	)
+
+	cmd := exec.Command("ffmpeg", cmdArgs...)
+	stderrBuffer := &tailBuffer{maxBytes: 4096}
+	cmd.Stderr = stderrBuffer
+
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		msgChannel <- FrameMsg{Error: err.Error()}
+		return
+	}
+
+	if err := cmd.Start(); err != nil {
+		pipe.Close()
+		msgChannel <- FrameMsg{Error: err.Error()}
+		return
+	}
+
+	// Ensure ffmpeg process and pipe are always cleaned up on any return path
+	defer func() {
+		pipe.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	var frameData bytes.Buffer
+	buffer := make([]byte, 32*1024)
+
+	for {
+		n, err := pipe.Read(buffer)
+		if n > 0 {
+			frameData.Write(buffer[:n])
+
+			for {
+				data := frameData.Bytes()
+				startIdx := bytes.Index(data, jpegStart)
+				if startIdx == -1 {
+					frameData.Reset()
+					break
+				}
+				if startIdx > 0 {
+					frameData.Next(startIdx)
+					data = frameData.Bytes()
+				}
+
+				endIdx := bytes.Index(data[2:], jpegEnd)
+				if endIdx == -1 {
+					break // Wait for remaining frame bytes
+				}
+
+				fullFrameLen := 2 + endIdx + 2
+				frameBytes := make([]byte, fullFrameLen)
+				copy(frameBytes, data[:fullFrameLen])
+				frameData.Next(fullFrameLen)
+
+				img, decErr := jpeg.Decode(bytes.NewReader(frameBytes))
+				if decErr != nil {
+					msgChannel <- FrameMsg{Error: "Failed to decode JPEG: " + decErr.Error()}
+				} else {
+					select {
+					case msgChannel <- FrameMsg{Frame: img}:
+					default:
+						// Drop frame if detection worker is busy to prevent RTSP socket stalls
+					}
+				}
+			}
+		}
+
+		if err != nil {
+			if err != io.EOF {
+				msgChannel <- FrameMsg{Error: "RTSP pipe read error: " + err.Error()}
+			}
+			break
+		}
+	}
+
+	if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
+		msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
+	}
+}
+/*
+func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 	var cmdArgs []string
 	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
 		cmdArgs = []string{
@@ -1031,32 +1135,6 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		"-hide_banner",
 		"-",
 	)
-
-    /* Optional to slow things down a bit (CPU wise), you can use:
-	cmdArgs = append(cmdArgs,
-        "-nostats",
-		"-loglevel", "warning",
-		"-analyzeduration", "1000000",
-		"-probesize", "1000000",
-		"-vf", `select=not(mod(n\,2))`,
-		"-fps_mode", "vfr",
-		"-c:v", "png",
-		"-f", "image2pipe",
-        "-hide_banner",
-		"-",
-	)
-    
-	cmdArgs = append(cmdArgs,
-		"-analyzeduration", "1000000",
-		"-probesize", "1000000",
-		"-vf", `select=not(mod(n\,5))`,
-		"-fps_mode", "vfr",
-		"-c:v", "png",
-		"-f", "image2pipe",
-        "-hide_banner",
-		"-",
-	)
-    */
 
 	cmd := exec.Command("ffmpeg", cmdArgs...)
 	stderrBuffer := &tailBuffer{maxBytes: 4096}
@@ -1130,7 +1208,155 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
 	}
 }
+*/
 
+func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
+	var cmdArgs []string
+	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
+		cmdArgs = []string{
+			"-rtsp_transport", "tcp",
+			"-timeout", "5000000", // 5-second socket timeout (microseconds)
+			"-analyzeduration", "1000000",
+			"-probesize", "1000000",
+			"-i", rtspURL,
+			"-c", "copy",
+			"-f", "mpegts",
+			"-nostats",
+			"-loglevel", "warning",
+			"-hide_banner",
+			"pipe:1",
+		}
+	} else {
+		cmdArgs = []string{
+			"-re",
+			"-stream_loop", "-1",
+			"-i", rtspURL,
+			"-c", "copy",
+			"-f", "mpegts",
+			"-nostats",
+			"-loglevel", "warning",
+			"-hide_banner",
+			"pipe:1",
+		}
+	}
+
+	cmd := exec.Command("ffmpeg", cmdArgs...)
+	stderrBuffer := &tailBuffer{maxBytes: 4096}
+	cmd.Stderr = stderrBuffer
+
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		Log("error", fmt.Sprintf("Error creating HI-res pipe: %v", err))
+		return
+	}
+
+	if err := cmd.Start(); err != nil {
+		pipe.Close()
+		Log("error", fmt.Sprintf("Error starting HI-res ffmpeg: %v", err))
+		return
+	}
+
+	var fileMu sync.Mutex
+	var file *os.File
+	recording := false
+
+	defer func() {
+		fileMu.Lock()
+		if recording && file != nil {
+			_ = file.Close()
+			file = nil
+		}
+		recording = false
+		fileMu.Unlock()
+
+		pipe.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	type chunkInfo struct {
+		Data []byte
+		Time time.Time
+	}
+
+	var prebuffer []chunkInfo
+	buffer := make([]byte, 32*1024)
+
+	for {
+		// Drain any pending start/stop recording commands without slowing down pipe reads
+	drainControl:
+		for {
+			select {
+			case msg := <-controlChannel:
+				fileMu.Lock()
+				if msg.Record && !recording {
+					f, err := os.Create(msg.Filename)
+					if err != nil {
+						Log("error", fmt.Sprintf("Error creating recording file %s: %v", msg.Filename, err))
+						fileMu.Unlock()
+						continue
+					}
+					file = f
+					for _, chunk := range prebuffer {
+						if _, err := file.Write(chunk.Data); err != nil {
+							Log("error", fmt.Sprintf("Error writing prebuffer to %s: %v", msg.Filename, err))
+							break
+						}
+					}
+					recording = true
+				} else if !msg.Record && recording {
+					if file != nil {
+						_ = file.Close()
+						file = nil
+					}
+					recording = false
+				}
+				fileMu.Unlock()
+			default:
+				break drainControl
+			}
+		}
+
+		n, err := pipe.Read(buffer)
+		if n > 0 {
+			chunk := make([]byte, n)
+			copy(chunk, buffer[:n])
+			timestamp := time.Now()
+
+			if prebufferDuration > 0 {
+				prebuffer = append(prebuffer, chunkInfo{Data: chunk, Time: timestamp})
+				for len(prebuffer) > 1 && timestamp.Sub(prebuffer[0].Time) > prebufferDuration {
+					prebuffer = prebuffer[1:]
+				}
+			}
+
+			fileMu.Lock()
+			if recording && file != nil {
+				if _, wErr := file.Write(chunk); wErr != nil {
+					Log("error", fmt.Sprintf("Error writing stream chunk: %v", wErr))
+					_ = file.Close()
+					file = nil
+					recording = false
+				}
+			}
+			fileMu.Unlock()
+		}
+
+		if err != nil {
+			if err != io.EOF {
+				Log("error", fmt.Sprintf("HI-res RTSP pipe read error: %v", err))
+			}
+			break
+		}
+	}
+
+	if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
+		Log("error", fmt.Sprintf("HI-res FFmpeg STDERR: %s", stderrStr))
+	}
+}
+/*
 func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
 	var file *os.File
 	recording := false
@@ -1244,6 +1470,7 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 		}
 	}
 }
+*/
 
 func recodeToMP4(inputFile string) (string, error) {
 	// Check if the input file has a .ts extension
@@ -1711,31 +1938,6 @@ func startStatsReporter(interval time.Duration) {
                totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
             ))
 
-            /*
-			Log("notice", fmt.Sprintf("\n"+
-				"Statistics: Up Time: %s,\n"+
-                "            Frames Processed: %6d, Inference Count: %6d (avg: %.1fms, min: %.1fms, max: %.1fms), Inference Warnings: %5d,\n"+
-                "    Totals: Frames Processed: %6d, Inference Count: %6d (avg: %.1fms),    Inference Warnings: %5d,\n"+
-                "            Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %5d,\n"+
-                "    Totals: Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %5d,    GO Routines: %5d",
-				uptime, 
-                intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs, intSnap.InferenceWarnings,
-				totSnap.FramesProcessed, totSnap.InferenceCount, totAvg, totSnap.InferenceWarnings,
-                intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
-				totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
-			))
-
-			Log("notice", fmt.Sprintf(
-				"Stats | Frames: %d | Inference: %d (avg: %.1fms, min: %.1fms, max: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d || Totals (up %s) | Frames: %d | Inf: %d (avg: %.1fms) | Det: %d | Events: %d | Warn: %d | Restarts: %d | Goroutines: %d",
-				intSnap.FramesProcessed, intSnap.InferenceCount, intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs,
-				intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.InferenceWarnings, intSnap.StreamRestarts,
-				uptime,
-				totSnap.FramesProcessed, totSnap.InferenceCount, totAvg,
-				totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.InferenceWarnings, totSnap.StreamRestarts,
-				runtime.NumGoroutine(),
-			))
-            */
-            
 			ceilingMs := getInferenceCeilingMs()
 
 			go eventHandler("inference_avg", Event{
@@ -1806,11 +2008,14 @@ func main() {
 		}()
 	}
     
-    //startStatsReporter(1 * time.Minute)
     startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
 
+	frameChannel := make(chan FrameMsg, 1)
+	startRTSPWorkers(frameChannel)
+    /*
 	frameChannel := make(chan FrameMsg)
 	startRTSPWorkers(frameChannel)
+    */
 
 	imgLast := image.NewRGBA(image.Rect(0, 0, runtimeConfig.LoResStreamParams.Width, runtimeConfig.LoResStreamParams.Height))
 	for msg := range frameChannel {
@@ -2634,180 +2839,6 @@ func getInferenceCeilingMs() float64 {
 	return 1000.0 / (fps / float64(divisor*nth))
 }
 
-/*
-func calcInferenceStats(took float64) {
-	// Calculate actual milliseconds budget between inferenced frames
-	fps := runtimeConfig.LoResStreamParams.FPS
-	if fps <= 0 {
-		fps = 10.0 // safe fallback if stream FPS wasn't reported
-	}
-
-	divisor := runtimeConfig.LoStreamFrameDivisor
-	if divisor <= 0 {
-		divisor = 1
-	}
-
-	nth := runtimeConfig.EveryNthFrame
-	if nth <= 0 {
-		nth = 1
-	}
-
-	effectiveFPS := fps / float64(divisor*nth)
-	ceilingMs := 1000.0 / effectiveFPS
-
-	if took > ceilingMs {
-		Log("warning", fmt.Sprintf("Inference took %.1fms, max ceiling should be: %.0fms", took, ceilingMs))
-        runtimeConfig.Statistics.InferenceWarnings++
-	}
-
-	stats := InferenceStats{
-		Avg: took,
-		Min: took,
-		Max: took,
-	}
-
-	runtimeConfig.InferenceTimingBuffer = append(runtimeConfig.InferenceTimingBuffer, stats)
-
-	if len(runtimeConfig.InferenceTimingBuffer) >= interenceAvgInterval {
-		statsFinal := InferenceStats{
-			Min: math.MaxFloat64,
-			Max: 0,
-		}
-
-		for _, inferenceTime := range runtimeConfig.InferenceTimingBuffer {
-			statsFinal.Avg += inferenceTime.Avg
-			if inferenceTime.Min < statsFinal.Min {
-				statsFinal.Min = inferenceTime.Min
-			}
-			if inferenceTime.Max > statsFinal.Max {
-				statsFinal.Max = inferenceTime.Max
-			}
-		}
-
-		statsFinal.Avg = statsFinal.Avg / float64(len(runtimeConfig.InferenceTimingBuffer))
-
-		eventHandler("inference_avg", Event{
-			Type:         "inferencing_avg",
-			InferenceAvg: statsFinal.Avg,
-			InferenceMin: statsFinal.Min,
-			InferenceMax: statsFinal.Max,
-			Ceiling:      int(math.Round(ceilingMs)),
-		})
-		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, warnings: %d, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.Statistics.InferenceWarnings, runtimeConfig.Statistics.StreamRestarts))
-
-		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
-	}
-}
-
-func calcInferenceStats(took float64) {
-	if took > float64(1000/runtimeConfig.EveryNthFrame) {
-		Log("warning", fmt.Sprintf("Inference took %fms, max ceiling should be: %dms", took, 1000/runtimeConfig.EveryNthFrame))
-	}
-
-	stats := InferenceStats{
-		Avg: took,
-		Min: took,
-		Max: took,
-	}
-
-	runtimeConfig.InferenceTimingBuffer = append(runtimeConfig.InferenceTimingBuffer, stats)
-
-	if len(runtimeConfig.InferenceTimingBuffer) >= interenceAvgInterval {
-		statsFinal := InferenceStats{
-			Min: math.MaxFloat64,
-			Max: 0,
-		}
-
-		for _, inferenceTime := range runtimeConfig.InferenceTimingBuffer {
-			statsFinal.Avg += inferenceTime.Avg
-			if inferenceTime.Min < statsFinal.Min {
-				statsFinal.Min = inferenceTime.Min
-			}
-			if inferenceTime.Max > statsFinal.Max {
-				statsFinal.Max = inferenceTime.Max
-			}
-		}
-
-		statsFinal.Avg = statsFinal.Avg / float64(len(runtimeConfig.InferenceTimingBuffer))
-
-		eventHandler("inference_avg", Event{
-			Type:         "inferencing_avg",
-			InferenceAvg: statsFinal.Avg,
-			InferenceMin: statsFinal.Min,
-			InferenceMax: statsFinal.Max,
-			Ceiling:      1000 / runtimeConfig.EveryNthFrame,
-		})
-		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
-
-		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
-	}
-}
-
-func calcInferenceStats(predict []Prediction) {
-	// Calculate avg of all predict times for this run
-	stats := InferenceStats{}
-	stats.Min = math.MaxFloat64
-	count := 0
-
-	if len(predict) == 0 {
-		return
-	}
-
-	for _, prediction := range predict {
-		if prediction.Took > float64(1000/everyNthFrame) {
-			Log("warning", fmt.Sprintf("Inference took %fms, max ceiling should be: %dms", prediction.Took, 1000/everyNthFrame))
-		}
-
-		if prediction.Took > stats.Max {
-			stats.Max = prediction.Took
-		}
-
-		if prediction.Took < stats.Min {
-			stats.Min = prediction.Took
-		}
-
-		stats.Avg += prediction.Took
-		count++
-	}
-
-	stats.Avg = stats.Avg / float64(count)
-
-	runtimeConfig.InferenceTimingBuffer = append(runtimeConfig.InferenceTimingBuffer, stats)
-
-	if len(runtimeConfig.InferenceTimingBuffer) >= interenceAvgInterval {
-		statsFinal := InferenceStats{}
-		statsFinal.Min = math.MaxFloat64
-		statsFinal.Max = 0 // Initialize Max to 0
-		// Calculate avg inference time
-		for _, inferenceTime := range runtimeConfig.InferenceTimingBuffer {
-			statsFinal.Avg += inferenceTime.Avg
-			if inferenceTime.Min < statsFinal.Min {
-				statsFinal.Min = inferenceTime.Min
-			}
-
-			if inferenceTime.Max > statsFinal.Max {
-				statsFinal.Max = inferenceTime.Max
-			}
-		}
-
-		statsFinal.Avg = statsFinal.Avg / float64(len(runtimeConfig.InferenceTimingBuffer))
-
-		// Log avg inference time
-		eventHandler("inference_avg", Event{
-	       Type:         "inferencing_avg",
-	       InferenceAvg: statsFinal.Avg,
-	       InferenceMin: statsFinal.Min,
-	       InferenceMax: statsFinal.Max,
-	       Ceiling:      1000 / everyNthFrame,
-        })
-		Log("notice", fmt.Sprintf("Inference avg: %fms, min: %fms, max: %fms, stream restarts: %d", statsFinal.Avg, statsFinal.Min, statsFinal.Max, runtimeConfig.TotalStreamRestarts))
-
-		// Clear inferenceTimingLog
-		runtimeConfig.InferenceTimingBuffer = make([]InferenceStats, 0)
-	}
-}
-*/
-
 func endMotionEvent() {
 	Log("info", "MOTION_ENDED")
 
@@ -2832,7 +2863,7 @@ func endMotionEvent() {
 	// Clear the live runtimeConfig state immediately so new motion can be caught
 	runtimeConfig.MotionVideo = VideoMetadata{}
 
-	// ?? THE CORE FIX: Offload all heavy Disk I/O, GIF creation, and JSON serialization
+	// Offload all heavy Disk I/O, GIF creation, and JSON serialization
 	// to an independent background execution context thread (goroutine)
 	go func(meta VideoMetadata, snapshots []image.RGBA) {
 		if globalConfig.Notifications.EnablePushoverAlerts && len(snapshots) > 0 {

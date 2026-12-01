@@ -5,6 +5,7 @@
 # Define what will to play during a motion-start... event
 $doWave         = $true                                             # Play a .wav file
 $wavFile        = ".\sounds\doorbell.wav"                           # Path to .wav file to play
+$wavGain        = 1.0                                               # The gain to increase the wav with before playing it.
 
 $doMP3          = $false                                            # Play a .mp3 file
 $mp3File        = ".\sounds\alert.mp3"                              # Path to .mp3 file to play
@@ -28,6 +29,46 @@ $doDebug        = $false                                            # Debug mess
 
 # Read JSON payload directly from standard input (stdin)
 $jsonInput = [Console]::In.ReadToEnd()
+
+function Play-BoostedWav {
+    param([string]$Path, [double]$Gain = 3.0)
+    $inPath = (Resolve-Path $Path).Path
+    $outPath = Join-Path $env:TEMP ("boosted_" + [IO.Path]::GetFileName($inPath))
+    $bytes = [IO.File]::ReadAllBytes($inPath)
+    for ($i = 44; $i -lt $bytes.Length - 1; $i += 2) {
+        $sample = [BitConverter]::ToInt16($bytes, $i)
+        $newBytes = [BitConverter]::GetBytes([int16][Math]::Clamp([int]($sample * $Gain), -32768, 32767))
+        $bytes[$i] = $newBytes[0]; $bytes[$i + 1] = $newBytes[1]
+    }
+    [IO.File]::WriteAllBytes($outPath, $bytes)
+    # Instantiates the native .NET SoundPlayer engine
+    (New-Object System.Media.SoundPlayer $outPath).PlaySync()
+}
+
+function Play-BoostedWav-Cache {
+    param(
+        [string]$Path,
+        [double]$Gain = 3.0
+    )
+
+    $item = Get-Item (Resolve-Path $Path).Path
+    $cacheName = "{0}_{1}_{2}_g{3}.wav" -f $item.BaseName, $item.Length, $item.LastWriteTimeUtc.Ticks, $Gain
+    $outPath = Join-Path $env:TEMP $cacheName
+
+    if (-not (Test-Path $outPath)) {
+        $bytes = [System.IO.File]::ReadAllBytes($item.FullName)
+        for ($i = 44; $i -lt $bytes.Length - 1; $i += 2) {
+            $sample = [BitConverter]::ToInt16($bytes, $i)
+            $clamped = [Math]::Max(-32768, [Math]::Min(32767, [int]($sample * $Gain)))
+            $newBytes = [BitConverter]::GetBytes([int16]$clamped)
+            $bytes[$i] = $newBytes[0]
+            $bytes[$i + 1] = $newBytes[1]
+        }
+        [System.IO.File]::WriteAllBytes($outPath, $bytes)
+    }
+
+    (New-Object System.Media.SoundPlayer $outPath).PlaySync()
+}
 
 # Exit early if stdin was completely empty
 if ([string]::IsNullOrWhiteSpace($jsonInput)) {
@@ -89,11 +130,13 @@ try {
                 # Play a .WAV file
                 try {
                     # Instantiates the native .NET SoundPlayer engine
-                    $player = New-Object System.Media.SoundPlayer
-                    $player.SoundLocation = $wavFile
+                    #$player = New-Object System.Media.SoundPlayer
+                    #$player.SoundLocation = $wavFile
+                    #$player = New-Object System.Media.SoundPlayer $wavFile
                 
                     # Synchronously blocks script execution until the sound finishes playing completely
-                    $player.PlaySync()
+                    #$player.PlaySync()
+                    Play-BoostedWav-Cache $wavFile $wavGain
                 
                     if ($doDebug) { Write-Output "[SCRIPT DEBUG] Played $wavFile successfully via PlaySync()." }
                 }
