@@ -194,10 +194,3 @@ Usage: firescrew [configfile]
 ## License
 
 See [LICENSE](LICENSE) for details.
-
-Usage: firescrew [configfile]
-  -t, --template, t          Prints the template config to stdout
-  -h, --help, h              Prints this help message
-  -s, --serve, s             Starts the standalone WebUI server: firescrew -s [path] [addr] [optional: configfile]
-  -v, --version, v           Prints the version
-  -update, --update, update  Updates firescrew to the latest version
