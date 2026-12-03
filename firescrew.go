@@ -21,6 +21,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"io"
+	"io/fs"
 	"log"
 	"math"
 	"math/rand"
@@ -122,8 +123,9 @@ type Prediction struct {
 
 type Config struct {
 	CameraName                    string            `json:"cameraName"`
-    PrintDebug                    LogLevel          `json:"printDebug"`
-    StatisticsInterval            FlexInt           `json:"statisticsInterval"`
+	PrintDebug                    LogLevel          `json:"printDebug"`
+	StatisticsInterval            FlexInt           `json:"statisticsInterval"`
+	StatisticsScript              string            `json:"statisticsScript"`
 	DeviceUrl                     string            `json:"deviceUrl"`
 	LoStreamParamBypass           StreamParams      `json:"loStreamParamBypass"`
 	HiResDeviceUrl                string            `json:"hiResDeviceUrl"`
@@ -164,6 +166,15 @@ type Config struct {
         WebUIDir                  string            `json:"webUIDir"`
         LoStreamFrameDivisor      FlexInt           `json:"loStreamFrameDivisor"`
 	} `json:"video"`
+	Storage_Purge struct {
+		IsActive                  *bool             `json:"isActive"`       // True/False, default true
+		RepeatEvery               string            `json:"repeatEvery"`    // day, week, month, year (default: week)
+		PurgeDay                  string            `json:"purgeDay"`       // sunday..saturday (default: sunday, used when repeatEvery is "week")
+		RepeatTime                string            `json:"repeatTime"`     // HH:MM (24-hour format, default: 00:15)
+		RetentionDays             FlexInt           `json:"retentionDays"`  // How many days to save (default: 7)
+		TargetFolder              string            `json:"targetFolder"`   // Directory to purge (default: video.hiResPath)
+		PurgeRoutine              string            `json:"purgeRoutine"`   // Optional external script (.ps1/.sh); if empty, Go purges natively
+	} `json:"purge"`
 	Events struct {
 		Mqtt struct {
 			Host                  string            `json:"host"`
@@ -207,13 +218,14 @@ type StatCounters struct {
 	FramesProcessed   int
 	ObjectsDetected   int
 	MotionEvents      int
+	PurgedFiles       int
 }
 
 type RuntimeStats struct {
-	mu        sync.Mutex
-	StartTime time.Time
-	Interval  StatCounters
-	Total     StatCounters
+	mu                     sync.Mutex
+	StartTime              time.Time
+	Interval               StatCounters
+	Total                  StatCounters
 }
 
 type RuntimeConfig struct {
@@ -304,6 +316,10 @@ type Event struct {
 	TotalMotionEvents   int             `json:"total_motion_events,omitempty"`
 	TotalWarnings       int             `json:"total_warnings,omitempty"`
 	TotalRestarts       int             `json:"total_restarts,omitempty"`
+    PurgedFilesCount    int             `json:"purged_files_count,omitempty"`
+	PurgedFiles         int             `json:"purged_files,omitempty"`
+	TotalPurgedFiles    int             `json:"total_purged_files,omitempty"`
+
 }
 
 var lastPositions = []TrackedObject{}
@@ -359,6 +375,28 @@ func (l *LogLevel) UnmarshalJSON(data []byte) error {
 	}
 	*l = LogLevel(s)
 	return nil
+}
+
+func (s *RuntimeStats) RecordPurgedFiles(count int) {
+	if count <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.Interval.PurgedFiles += count
+	s.Total.PurgedFiles += count
+	s.mu.Unlock()
+}
+
+func (s *RuntimeStats) SetTotalPurgedFiles(total int) {
+	if total < 0 {
+		return
+	}
+	s.mu.Lock()
+	if total > s.Total.PurgedFiles {
+		s.Interval.PurgedFiles += (total - s.Total.PurgedFiles)
+	}
+	s.Total.PurgedFiles = total
+	s.mu.Unlock()
 }
 
 func (s *RuntimeStats) RecordFrame() {
@@ -475,6 +513,269 @@ func resolveAssetPath(target string) (string, error) {
 	return "", fmt.Errorf("file '%s' not found in working directory or binary directory", target)
 }
 
+func purgeStorageNative(targetFolder string, retentionDays int) (int, error) {
+	if _, err := os.Stat(targetFolder); err != nil {
+		return 0, fmt.Errorf("target folder '%s' not accessible: %w", targetFolder, err)
+	}
+
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
+	deletedCount := 0
+
+	err := filepath.WalkDir(targetFolder, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			Log("warning", fmt.Sprintf("Storage purge walk warning on '%s': %v", path, err))
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		name := d.Name()
+		if !strings.HasPrefix(name, "clip_") && !strings.HasPrefix(name, "meta_") && !strings.HasPrefix(name, "snap_") {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		if info.ModTime().Before(cutoff) {
+			if rmErr := os.Remove(path); rmErr != nil {
+				Log("warning", fmt.Sprintf("Failed to delete expired file '%s': %v", path, rmErr))
+			} else {
+				deletedCount++
+			}
+		}
+		return nil
+	})
+
+	return deletedCount, err
+}
+
+func runExternalPurgeRoutine(scriptPath, targetFolder string, retentionDays int) {
+	payload, _ := json.Marshal(map[string]any{
+		"type":           "storage_purge",
+		"timestamp":      time.Now(),
+		"camera_name":    globalConfig.CameraName,
+		"target_folder":  targetFolder,
+		"retention_days": retentionDays,
+	})
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+	} else if strings.EqualFold(filepath.Ext(scriptPath), ".sh") {
+		cmd = exec.Command("/bin/bash", scriptPath)
+	} else {
+		cmd = exec.Command(scriptPath)
+	}
+
+	cmd.Stderr = os.Stderr
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		Log("error", fmt.Sprintf("Failed to open stdout pipe for purgeRoutine: %v", err))
+		return
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		Log("error", fmt.Sprintf("Failed to open stdin pipe for purgeRoutine: %v", err))
+		return
+	}
+
+	go func() {
+		defer stdin.Close()
+		_, _ = stdin.Write(payload)
+	}()
+
+	if err := cmd.Start(); err != nil {
+		Log("error", fmt.Sprintf("Failed to start purgeRoutine '%s': %v", scriptPath, err))
+		return
+	}
+
+	var purgedThisRun int
+	var reportedPurged bool
+
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		line := scanner.Text()
+		fmt.Println(line) // Preserve normal script stdout forwarding
+
+		trimmed := strings.TrimSpace(line)
+		if after, ok := strings.CutPrefix(trimmed, "[PURGED_COUNT]"); ok {
+			if count, err := strconv.Atoi(strings.TrimSpace(after)); err == nil {
+				runtimeConfig.Statistics.RecordPurgedFiles(count)
+				purgedThisRun += count
+				reportedPurged = true
+			} else {
+				Log("warning", fmt.Sprintf("Invalid [PURGED_COUNT] value in purgeRoutine output: %q", trimmed))
+			}
+		} else if after, ok := strings.CutPrefix(trimmed, "[TOTAL_PURGED_COUNT]"); ok {
+			if total, err := strconv.Atoi(strings.TrimSpace(after)); err == nil {
+				runtimeConfig.Statistics.SetTotalPurgedFiles(total)
+				purgedThisRun = total
+				reportedPurged = true
+			} else {
+				Log("warning", fmt.Sprintf("Invalid [TOTAL_PURGED_COUNT] value in purgeRoutine output: %q", trimmed))
+			}
+		}
+	}
+
+	if err := cmd.Wait(); err != nil {
+		Log("error", fmt.Sprintf("purgeRoutine '%s' exited with error: %v", scriptPath, err))
+		return
+	}
+
+	if reportedPurged {
+		go eventHandler("storage_purge", Event{
+			Type:             "storage_purge",
+			CameraName:       globalConfig.CameraName,
+			PurgedFilesCount: purgedThisRun,
+		})
+	}
+}
+
+func nextPurgeRun(now time.Time, repeatEvery, purgeDay, repeatTime string) time.Time {
+	parsed, _ := time.Parse("15:04", repeatTime)
+	hour, min := parsed.Hour(), parsed.Minute()
+
+	next := time.Date(now.Year(), now.Month(), now.Day(), hour, min, 0, 0, now.Location())
+
+	switch repeatEvery {
+	case "day":
+		if !next.After(now) {
+			next = next.AddDate(0, 0, 1)
+		}
+	case "week":
+		targetDay, _ := parseWeekday(purgeDay)
+		daysUntil := (int(targetDay) - int(now.Weekday()) + 7) % 7
+		next = next.AddDate(0, 0, daysUntil)
+		if !next.After(now) {
+			next = next.AddDate(0, 0, 7)
+		}
+	case "month":
+		next = time.Date(now.Year(), now.Month(), 1, hour, min, 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.AddDate(0, 1, 0)
+		}
+	case "year":
+		next = time.Date(now.Year(), time.January, 1, hour, min, 0, 0, now.Location())
+		if !next.After(now) {
+			next = next.AddDate(1, 0, 0)
+		}
+	}
+
+	return next
+}
+
+func startStoragePurgeScheduler() {
+	if globalConfig.Storage_Purge.IsActive == nil || !*globalConfig.Storage_Purge.IsActive {
+		Log("info", "Storage Purge scheduler is disabled.")
+		return
+	}
+
+	go func() {
+		for {
+			now := time.Now()
+			nextRun := nextPurgeRun(now, globalConfig.Storage_Purge.RepeatEvery, globalConfig.Storage_Purge.PurgeDay, globalConfig.Storage_Purge.RepeatTime)
+			waitDuration := time.Until(nextRun)
+
+			mode := "built-in"
+			if globalConfig.Storage_Purge.PurgeRoutine != "" {
+				mode = globalConfig.Storage_Purge.PurgeRoutine
+			}
+
+			Log("info", fmt.Sprintf("Next storage purge scheduled for %s (in %s, retention: %d days, mode: %s)",
+				nextRun.Format("2006-01-02 15:04:05"), waitDuration.Round(time.Second), globalConfig.Storage_Purge.RetentionDays, mode))
+
+			timer := time.NewTimer(waitDuration)
+			<-timer.C
+
+			target := globalConfig.Storage_Purge.TargetFolder
+			days := int(globalConfig.Storage_Purge.RetentionDays)
+
+			if globalConfig.Storage_Purge.PurgeRoutine != "" {
+				Log("notice", fmt.Sprintf("Delegating scheduled storage purge to '%s' (retention: %d days, path: %s)",
+					globalConfig.Storage_Purge.PurgeRoutine, days, target))
+				runExternalPurgeRoutine(globalConfig.Storage_Purge.PurgeRoutine, target, days)
+			} else {
+				Log("notice", fmt.Sprintf("Running built-in storage purge (retention: %d days, path: %s)", days, target))
+				deleted, err := purgeStorageNative(target, days)
+				if err != nil {
+					Log("error", fmt.Sprintf("Built-in storage purge failed: %v", err))
+				} else {
+					Log("notice", fmt.Sprintf("Built-in storage purge complete: removed %d expired file(s).", deleted))
+                    runtimeConfig.Statistics.RecordPurgedFiles(deleted)
+					go eventHandler("storage_purge", Event{
+						Type:             "storage_purge",
+						CameraName:       globalConfig.CameraName,
+						PurgedFilesCount: deleted,
+					})
+				}
+			}
+		}
+	}()
+}
+
+func parseWeekday(dayStr string) (time.Weekday, error) {
+	switch strings.ToLower(strings.TrimSpace(dayStr)) {
+	case "", "sunday", "sun":
+		return time.Sunday, nil
+	case "monday", "mon":
+		return time.Monday, nil
+	case "tuesday", "tue":
+		return time.Tuesday, nil
+	case "wednesday", "wed":
+		return time.Wednesday, nil
+	case "thursday", "thu":
+		return time.Thursday, nil
+	case "friday", "fri":
+		return time.Friday, nil
+	case "saturday", "sat":
+		return time.Saturday, nil
+	default:
+		return time.Sunday, fmt.Errorf("invalid purgeDay '%s' (must be sunday through saturday)", dayStr)
+	}
+}
+
+func runExternalScript(scriptPath string, payload []byte) {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+	} else if strings.EqualFold(filepath.Ext(scriptPath), ".sh") {
+		cmd = exec.Command("/bin/bash", scriptPath)
+	} else {
+		cmd = exec.Command(scriptPath)
+	}
+
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		Log("error", fmt.Sprintf("Failed to open stdin pipe for '%s': %v", scriptPath, err))
+		return
+	}
+
+	go func() {
+		defer stdin.Close()
+		if _, err := stdin.Write(payload); err != nil {
+			Log("error", fmt.Sprintf("Failed to write JSON to '%s': %v", scriptPath, err))
+		}
+	}()
+
+	if err := cmd.Start(); err != nil {
+		Log("error", fmt.Sprintf("Failed to start script '%s': %v", scriptPath, err))
+		return
+	}
+
+	if err := cmd.Wait(); err != nil {
+		Log("error", fmt.Sprintf("Script '%s' exited with error: %v", scriptPath, err))
+	}
+}
+
 func readConfig(path string) Config {
 	// Read the configuration file.
 	configFile, err := os.ReadFile(path)
@@ -566,6 +867,80 @@ func readConfig(path string) Config {
 	} else {
         runtimeConfig.StatisticsInterval = int(config.StatisticsInterval)
     }
+
+	// Automatically match statisticsScript extension to host OS (.ps1 on Windows, .sh on Linux/macOS)
+	if config.StatisticsScript != "" {
+		ext := filepath.Ext(config.StatisticsScript)
+		base := strings.TrimSuffix(config.StatisticsScript, ext)
+
+		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.StatisticsScript = base + ".ps1"
+		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.StatisticsScript = base + ".sh"
+		}
+
+		if _, err := os.Stat(config.StatisticsScript); err != nil {
+			absPath, _ := filepath.Abs(config.StatisticsScript)
+			Log("warning", fmt.Sprintf("Statistics script '%s' (resolved: %s) does not exist: %v", config.StatisticsScript, absPath, err))
+		}
+	}
+
+	// Storage Purge defaults and validation
+	if config.Storage_Purge.IsActive == nil {
+		defaultTrue := true
+		config.Storage_Purge.IsActive = &defaultTrue
+	}
+	config.Storage_Purge.RepeatEvery = strings.ToLower(strings.TrimSpace(config.Storage_Purge.RepeatEvery))
+	if config.Storage_Purge.RepeatEvery == "" {
+		config.Storage_Purge.RepeatEvery = "week"
+	}
+	switch config.Storage_Purge.RepeatEvery {
+	case "day", "week", "month", "year":
+	default:
+		Log("error", fmt.Sprintf("Error parsing config file: invalid purge.repeatEvery '%s' (must be day, week, month, or year)", config.Storage_Purge.RepeatEvery))
+		os.Exit(1)
+	}
+
+	if strings.TrimSpace(config.Storage_Purge.PurgeDay) == "" {
+		config.Storage_Purge.PurgeDay = "sunday"
+	}
+	if _, err := parseWeekday(config.Storage_Purge.PurgeDay); err != nil {
+		Log("error", fmt.Sprintf("Error parsing config file: %v", err))
+		os.Exit(1)
+	}
+
+	if strings.TrimSpace(config.Storage_Purge.RepeatTime) == "" {
+		config.Storage_Purge.RepeatTime = "00:15"
+	}
+	if _, err := time.Parse("15:04", config.Storage_Purge.RepeatTime); err != nil {
+		Log("error", fmt.Sprintf("Error parsing config file: invalid purge.repeatTime '%s' (must be HH:MM 24-hour format): %v", config.Storage_Purge.RepeatTime, err))
+		os.Exit(1)
+	}
+
+	if config.Storage_Purge.RetentionDays <= 0 {
+		config.Storage_Purge.RetentionDays = 7
+	}
+
+	if strings.TrimSpace(config.Storage_Purge.TargetFolder) == "" {
+		config.Storage_Purge.TargetFolder = config.Video.HiResPath
+	}
+
+	// Automatically match purgeRoutine extension to host OS (.ps1 on Windows, .sh on Linux/macOS)
+	if config.Storage_Purge.PurgeRoutine != "" {
+		ext := filepath.Ext(config.Storage_Purge.PurgeRoutine)
+		base := strings.TrimSuffix(config.Storage_Purge.PurgeRoutine, ext)
+
+		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.Storage_Purge.PurgeRoutine = base + ".ps1"
+		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
+			config.Storage_Purge.PurgeRoutine = base + ".sh"
+		}
+
+		if _, err := os.Stat(config.Storage_Purge.PurgeRoutine); err != nil {
+			absPath, _ := filepath.Abs(config.Storage_Purge.PurgeRoutine)
+			Log("warning", fmt.Sprintf("Purge routine '%s' (resolved: %s) does not exist: %v", config.Storage_Purge.PurgeRoutine, absPath, err))
+		}
+	}
 
     // EventGap: must be >= 1 second; 0 or "" falls back to sensible default (e.g., 5s)
 	if config.Motion.EventGap <= 0 {
@@ -675,7 +1050,7 @@ func readConfig(path string) Config {
     Log("info", fmt.Sprintf("Program version: %s", Version))
     Log("info", fmt.Sprintf("Config file: %s", path))
 	Log("info", fmt.Sprintf("Print Debug: %s", config.PrintDebug))
-    Log("info", fmt.Sprintf("Statistics Interval: %d minute(s)", runtimeConfig.StatisticsInterval))
+	Log("info", fmt.Sprintf("Statistics Interval: %s", withDetail(fmt.Sprintf("%d minute(s)", runtimeConfig.StatisticsInterval), config.StatisticsScript)))
 	Log("info", fmt.Sprintf("Device URL: %s", config.DeviceUrl))
 	Log("info", fmt.Sprintf("Lo-Res Param Bypass: Res: %dx%d FPS: %.2f", config.LoStreamParamBypass.Width, config.LoStreamParamBypass.Height, config.LoStreamParamBypass.FPS))
 	Log("info", fmt.Sprintf("Hi-Res Param Bypass: Res: %dx%d FPS: %.2f", config.HiStreamParamBypass.Width, config.HiStreamParamBypass.Height, config.HiStreamParamBypass.FPS))
@@ -725,6 +1100,20 @@ func readConfig(path string) Config {
 	Log("info", fmt.Sprintf("Events Slack URL: %s", config.Events.Slack.Url))
 	Log("info", fmt.Sprintf("Events Script Path: %s", config.Events.ScriptPath))
 	Log("info", fmt.Sprintf("Events Webhook URL: %s", config.Events.Webhook))
+	Log("info", "************* PURGE CONFIG *************")
+	purgeActive := config.Storage_Purge.IsActive != nil && *config.Storage_Purge.IsActive
+	purgeSchedule := fmt.Sprintf("Every %s at %s", config.Storage_Purge.RepeatEvery, config.Storage_Purge.RepeatTime)
+	if config.Storage_Purge.RepeatEvery == "week" {
+		purgeSchedule = fmt.Sprintf("Every %s (%s) at %s", config.Storage_Purge.RepeatEvery, config.Storage_Purge.PurgeDay, config.Storage_Purge.RepeatTime)
+	}
+	Log("info", fmt.Sprintf("Purge Active: %s", withDetail(purgeActive, purgeSchedule)))
+	Log("info", fmt.Sprintf("Purge Retention Days: %d", config.Storage_Purge.RetentionDays))
+	Log("info", fmt.Sprintf("Purge Target Folder: %s", config.Storage_Purge.TargetFolder))
+	purgeMode := config.Storage_Purge.PurgeRoutine
+	if purgeMode == "" {
+		purgeMode = "built-in"
+	}
+	Log("info", fmt.Sprintf("Purge Routine: %s", purgeMode))
 	Log("info", "************************************************")
 
 	// Load font into runtime
@@ -1929,19 +2318,24 @@ func startStatsReporter(interval time.Duration) {
                "Statistics: Up Time: %s,\n"+
 	           "            Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n"+
 	           "    Totals: Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n\n"+
-               "            Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %4d,\n"+
-	           "    Totals: Objects Detected: %6d, Motion Events: %6d, Stream Restarts: %4d, GO Routines: %4d",
+               "            Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
+	           "    Totals: Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
+               "    Purged: Files:            %6d, Total Files:     %6d,\n"+
+               "            GO Routines:      %6d",
                uptime,
                intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
                totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
                intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
-               totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts, runtime.NumGoroutine(),
+               totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts,
+               intSnap.PurgedFiles,     totSnap.PurgedFiles,
+               runtime.NumGoroutine(),
             ))
 
 			ceilingMs := getInferenceCeilingMs()
 
-			go eventHandler("inference_avg", Event{
+			statsEvent := Event{
 				Type:              "inferencing_avg",
+				Timestamp:         time.Now(),
 				CameraName:        globalConfig.CameraName,
 				InferenceAvg:      intAvg,
 				InferenceMin:      intSnap.InferenceMinMs,
@@ -1960,7 +2354,17 @@ func startStatsReporter(interval time.Duration) {
 				TotalMotionEvents: totSnap.MotionEvents,
 				TotalWarnings:     totSnap.InferenceWarnings,
 				TotalRestarts:     totSnap.StreamRestarts,
-			})
+				PurgedFiles:       intSnap.PurgedFiles,
+				TotalPurgedFiles:  totSnap.PurgedFiles,
+			}
+
+			go eventHandler("inference_avg", statsEvent)
+
+			if globalConfig.StatisticsScript != "" {
+				if payload, err := json.Marshal(statsEvent); err == nil {
+					go runExternalScript(globalConfig.StatisticsScript, payload)
+				}
+			}
 		}
 	}()
 }
@@ -2009,6 +2413,9 @@ func main() {
 	}
     
     startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
+
+	startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
+	startStoragePurgeScheduler()
 
 	frameChannel := make(chan FrameMsg, 1)
 	startRTSPWorkers(frameChannel)

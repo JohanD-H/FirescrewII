@@ -26,7 +26,27 @@
     
     "_comment": "How often to report Statistics in Minutes! A value < 1, resolves to 1 minute!",
     "statisticsInterval": 1,
+    "_comment": "If an external statistics routine is desired.",
+    "_ignore statisticsScript": "./Scripts/Stats_Routine.xx",
 
+    "_comment": "This block defines when the stored videos and images are removed",
+    "purge": {
+        "_comment": "Activate storage purge yes(true) or no(false)",
+        "isActive": true,
+        "_comment": "How often to repeat the storage cleanup, day, week, month, year",
+        "repeatEvery": "week",
+        "_comment": "What day to start the storage purge on",
+        "purgeDay": "sunday",
+        "_comment": "What time to run the storage purge on",
+        "repeatTime": "00:15",
+        "_comment": "Number of days to keep video and image files",
+        "retentionDays": 7,
+        "_comment": "The directory(folder) to cleanup, default is video hiResPath",
+        "_ignore targetFolder": "./rec/hi",
+        "_comment": "When, instead of the internal storage purge routine, an external purge routine is desired (the internal is then disabled)",
+        "_ignore purgeRoutine": "./Scripts/Purge_Routine.xx"
+    },
+    
     "video": {
         "_comment": "Path where recorded images/video is stored",
         "hiResPath": "./rec/hi",

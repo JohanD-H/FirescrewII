@@ -17,14 +17,20 @@ import (
 	"sync"
     "strings"
 
-    onnx "github.com/8ff/onnxruntime_go"
+	onnx "github.com/8ff/onnxruntime_go"
 	"github.com/goki/freetype"
+	"github.com/goki/freetype/truetype"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/math/fixed"
 )
 
 //go:embed fonts
 var fonts embed.FS
+
+var (
+	cachedFont     *truetype.Font
+	cachedFontOnce sync.Once
+)
 
 type Config struct {
 	Model          string
@@ -67,6 +73,21 @@ type Object struct {
 	Y1         float32 // Top
 	X2         float32 // Right
 	Y2         float32 // Bottom
+}
+
+func getCachedFont() *truetype.Font {
+	cachedFontOnce.Do(func() {
+		fontBytes, err := fonts.ReadFile("fonts/Changes.ttf")
+		if err != nil {
+			panic(err)
+		}
+		font, err := freetype.ParseFont(fontBytes)
+		if err != nil {
+			panic(err)
+		}
+		cachedFont = font
+	})
+	return cachedFont
 }
 
 func Init(opt Config) (*Client, error) {
@@ -206,6 +227,60 @@ func Init(opt Config) (*Client, error) {
 	return &client, nil
 }
 
+func (c *Client) prepareInputInto(imageObj image.Image, dst []float32) (int64, int64, *image.RGBA) {
+	imageSize := imageObj.Bounds().Size()
+	imageWidth, imageHeight := int64(imageSize.X), int64(imageSize.Y)
+
+	ratio := math.Min(float64(c.ModelWidth)/float64(imageWidth), float64(c.ModelHeight)/float64(imageHeight))
+	newWidth := int(float64(imageWidth) * ratio)
+	newHeight := int(float64(imageHeight) * ratio)
+
+	// NewRGBA is already zero-initialized (transparent black); set alpha to 255 in the loop or fill once
+	paddedImage := image.NewRGBA(image.Rect(0, 0, c.ModelWidth, c.ModelHeight))
+
+	dx := (c.ModelWidth - newWidth) / 2
+	dy := (c.ModelHeight - newHeight) / 2
+	rect := image.Rect(dx, dy, newWidth+dx, newHeight+dy)
+
+	// Scale directly into the letterboxed region of paddedImage (eliminates intermediate image + extra draw.Draw)
+	draw.BiLinear.Scale(paddedImage, rect, imageObj, imageObj.Bounds(), draw.Src, nil)
+
+	pix := paddedImage.Pix
+	stride := paddedImage.Stride
+	planeSize := c.ModelWidth * c.ModelHeight
+	const inv255 = float32(1.0 / 255.0)
+
+	// Single tight loop directly into pre-allocated ONNX input tensor (no 4.9MB alloc, no goroutine churn)
+	for y := 0; y < c.ModelHeight; y++ {
+		rowOffset := y * stride
+		redRowIdx := y * c.ModelWidth
+		for x := 0; x < c.ModelWidth; x++ {
+			p := rowOffset + x*4
+			pix[p+3] = 255 // Ensure opaque black letterbox bars
+			redIdx := redRowIdx + x
+
+			dst[redIdx] = float32(pix[p]) * inv255
+			dst[redIdx+planeSize] = float32(pix[p+1]) * inv255
+			dst[redIdx+2*planeSize] = float32(pix[p+2]) * inv255
+		}
+	}
+
+	return int64(c.ModelWidth), int64(c.ModelHeight), paddedImage
+}
+
+func (c *Client) Predict(imgRaw image.Image) ([]Object, *image.RGBA, error) {
+	inputTensor := c.RuntimeSession.Input.GetData()
+	imgWidth, imgHeight, resizedImage := c.prepareInputInto(imgRaw, inputTensor)
+
+	err := c.RuntimeSession.Session.Run()
+	if err != nil {
+		return nil, nil, fmt.Errorf("error running session: %w", err)
+	}
+
+	objects := processOutput(c.RuntimeSession.Output.GetData(), imgWidth, imgHeight, c.IsYolo26)
+	return objects, resizedImage, nil
+}
+/*
 func (c *Client) Predict(imgRaw image.Image) ([]Object, *image.RGBA, error) {
 	input, img_width, img_height, resizedImage := c.prepareInput(imgRaw)
 	inputTensor := c.RuntimeSession.Input.GetData()
@@ -220,6 +295,7 @@ func (c *Client) Predict(imgRaw image.Image) ([]Object, *image.RGBA, error) {
 	objects := processOutput(c.RuntimeSession.Output.GetData(), img_width, img_height, c.IsYolo26)
 	return objects, resizedImage, nil
 }
+*/
 
 func (c *Client) initSession() (ModelSession, error) {
 	libDir := filepath.Dir(c.LibPath)
@@ -304,10 +380,14 @@ func (c *Client) initSession() (ModelSession, error) {
 		}
 	}
 
-
 	// Create and prepare a blank image
 	blankImage := CreateBlankImage(c.ModelWidth, c.ModelHeight)
+	input := make([]float32, c.ModelWidth*c.ModelHeight*3)
+	c.prepareInputInto(blankImage, input)
+    /*
+	blankImage := CreateBlankImage(c.ModelWidth, c.ModelHeight)
 	input, _, _, _ := c.prepareInput(blankImage)
+    */
 
     inputShape := onnx.NewShape(1, 3, int64(c.ModelHeight), int64(c.ModelWidth))
 	inputTensor, err := onnx.NewTensor(inputShape, input)
@@ -357,6 +437,7 @@ func (c *Client) initSession() (ModelSession, error) {
 	}, nil
 }
 
+/*
 func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *image.RGBA) {
 	// Get the original image size
 	imageSize := imageObj.Bounds().Size()
@@ -432,6 +513,7 @@ func (c *Client) prepareInput(imageObj image.Image) ([]float32, int64, int64, *i
 
 	return inputArray, int64(c.ModelWidth), int64(c.ModelHeight), paddedImage
 }
+*/
 
 func processOutput(output []float32, imgWidth, imgHeight int64, isYolo26 bool) []Object {
 	objects := []Object{}
@@ -468,10 +550,18 @@ func processOutput(output []float32, imgWidth, imgHeight int64, isYolo26 bool) [
 		}
 
 		// Sort by confidence (NMS is already baked into the model)
+		if len(objects) > 1 {
+			sort.Slice(objects, func(i, j int) bool {
+				return objects[i].Confidence > objects[j].Confidence
+			})
+		}
+		return objects
+        /*
 		sort.Slice(objects, func(i, j int) bool {
 			return objects[i].Confidence > objects[j].Confidence
 		})
 		return objects
+        */
 	}
 
 	// --- Existing YOLOv8 / YOLO11 logic ([1, 84, 8400] + NMS) ---
@@ -500,9 +590,16 @@ func processOutput(output []float32, imgWidth, imgHeight int64, isYolo26 bool) [
 		objects = append(objects, Object{ClassName: label, ClassID: classID, Confidence: probability, X1: x1, Y1: y1, X2: x2, Y2: y2})
 	}
 
+    if len(objects) > 1 {
+        sort.Slice(objects, func(i, j int) bool {
+            return objects[i].Confidence > objects[j].Confidence
+        })
+    }
+    /*
 	sort.Slice(objects, func(i, j int) bool {
 		return objects[i].Confidence > objects[j].Confidence
 	})
+    */
 
 	result := []Object{}
 	for len(objects) > 0 {
@@ -650,6 +747,24 @@ func ConvertToRGBA(img image.Image) *image.RGBA {
 
 // AddLabelWithTTF adds a label to an image using a TrueType font
 func AddLabelWithTTF(img draw.Image, text string, pt image.Point, textColor color.Color, fontSize float64) {
+	c := freetype.NewContext()
+	c.SetDPI(72)
+	c.SetFont(getCachedFont())
+	c.SetFontSize(fontSize)
+	c.SetClip(img.Bounds())
+	c.SetDst(img)
+	c.SetSrc(image.NewUniform(textColor))
+
+	_, err := c.DrawString(text, fixed.Point26_6{
+		X: fixed.I(pt.X),
+		Y: fixed.I(pt.Y),
+	})
+	if err != nil {
+		log.Printf("Error drawing string: %v", err)
+	}
+}
+/*
+func AddLabelWithTTF(img draw.Image, text string, pt image.Point, textColor color.Color, fontSize float64) {
 	fontBytes, err := fonts.ReadFile("fonts/Changes.ttf")
 	if err != nil {
 		panic(err)
@@ -677,6 +792,7 @@ func AddLabelWithTTF(img draw.Image, text string, pt image.Point, textColor colo
 		log.Printf("Error drawing string: %v", err)
 	}
 }
+*/
 
 // SaveJPEG saves an image to a JPEG file
 func SaveJPEG(filename string, img *image.RGBA, quality int) {

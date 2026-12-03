@@ -16,11 +16,6 @@ $doSounds       = $false                                            # Play syste
 $doSpeech       = $false                                            # Use Text-To_Speech
 $speechTemplate = { "Motion is detected on the $cameraName." }      # Template text to speak
 
-# Below determines if (and how) video history is cleaned up automatically durint a motion-end.. event
-$doClean        = $true                                             # Automatic cleanup when true!
-$targetFolder   = ".\rec\hi"                                        # Directory to clean video history from!
-$retentionDays  = 7                                                 # Keep exactly one week (7 days) of video security history!
-
 # Define what level of information should be reported by the script, error are always shown!
 $doInfo         = $true                                             # Informational message
 $doDebug        = $false                                            # Debug messages
@@ -30,41 +25,42 @@ $doDebug        = $false                                            # Debug mess
 # Read JSON payload directly from standard input (stdin)
 $jsonInput = [Console]::In.ReadToEnd()
 
-function Play-BoostedWav {
-    param([string]$Path, [double]$Gain = 3.0)
-    $inPath = (Resolve-Path $Path).Path
-    $outPath = Join-Path $env:TEMP ("boosted_" + [IO.Path]::GetFileName($inPath))
-    $bytes = [IO.File]::ReadAllBytes($inPath)
-    for ($i = 44; $i -lt $bytes.Length - 1; $i += 2) {
-        $sample = [BitConverter]::ToInt16($bytes, $i)
-        $newBytes = [BitConverter]::GetBytes([int16][Math]::Clamp([int]($sample * $Gain), -32768, 32767))
-        $bytes[$i] = $newBytes[0]; $bytes[$i + 1] = $newBytes[1]
-    }
-    [IO.File]::WriteAllBytes($outPath, $bytes)
-    # Instantiates the native .NET SoundPlayer engine
-    (New-Object System.Media.SoundPlayer $outPath).PlaySync()
-}
-
 function Play-BoostedWav-Cache {
     param(
         [string]$Path,
-        [double]$Gain = 3.0
+        [double]$Gain = 1.0
     )
 
+    if (-not (Test-Path $Path)) {
+        Write-Output "[SCRIPT ERROR] Audio file not found: $Path"
+        return
+    }
+
     $item = Get-Item (Resolve-Path $Path).Path
+
+    # Skip processing if gain is 1.0 (unmodified) or 0.0
+    if ($Gain -eq 1.0 -or $Gain -eq 0.0) {
+        (New-Object System.Media.SoundPlayer $item.FullName).PlaySync()
+        return
+    }
+
     $cacheName = "{0}_{1}_{2}_g{3}.wav" -f $item.BaseName, $item.Length, $item.LastWriteTimeUtc.Ticks, $Gain
     $outPath = Join-Path $env:TEMP $cacheName
 
     if (-not (Test-Path $outPath)) {
-        $bytes = [System.IO.File]::ReadAllBytes($item.FullName)
-        for ($i = 44; $i -lt $bytes.Length - 1; $i += 2) {
-            $sample = [BitConverter]::ToInt16($bytes, $i)
-            $clamped = [Math]::Max(-32768, [Math]::Min(32767, [int]($sample * $Gain)))
-            $newBytes = [BitConverter]::GetBytes([int16]$clamped)
-            $bytes[$i] = $newBytes[0]
-            $bytes[$i + 1] = $newBytes[1]
+        $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+        if ($ffmpeg) {
+            & $ffmpeg.Source -y -loglevel error -i $item.FullName -af "volume=$Gain" $outPath
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outPath)) {
+                Write-Output "[SCRIPT ERROR] Failed to boost WAV with ffmpeg; falling back to original."
+                (New-Object System.Media.SoundPlayer $item.FullName).PlaySync()
+                return
+            }
+        } else {
+            Write-Output "[SCRIPT ERROR] ffmpeg not found in PATH; playing original WAV."
+            (New-Object System.Media.SoundPlayer $item.FullName).PlaySync()
+            return
         }
-        [System.IO.File]::WriteAllBytes($outPath, $bytes)
     }
 
     (New-Object System.Media.SoundPlayer $outPath).PlaySync()
@@ -87,6 +83,7 @@ try {
 
     # Use -Regex mode to easily allow multiple string patterns with the '|' (OR) symbol
     switch -Regex ($eventType) {
+
         "^(motion_start|motion_started)$" {
             <#
                 JSON: {"type":"motion_started","timestamp":"2026-11-09T14:24:20.8639516-05:00",
@@ -180,6 +177,7 @@ try {
                 }
             }
         }
+
         "^(motion_end|motion_ended)$" {
             <#
                 JSON: {"type":"motion_ended","timestamp":"2026-11-09T19:09:25.144772-05:00",
@@ -208,28 +206,8 @@ try {
                 Write-Output "[SCRIPT INFO] Classes: $($classNames -join ', ')"
                 Write-Output "[SCRIPT INFO] Confidences: $($confidences -join ', ')"
             }
-            
-            if ($doClean) {
-                # AUTOMATIC STORAGE MAINTENANCE
-                if ($doInfo) { Write-Output "[SCRIPT INFO] Storage cleanup starting." }
-                
-                if (Test-Path $targetFolder) {
-                    # Find and target files older than 7 days
-                    $limitDate = (Get-Date).AddDays(-$retentionDays)
-                
-                    # Natively sweep and erase old video and JSON metadata tracks
-                    Get-ChildItem -Path $targetFolder -Include "clip_*","meta_*","snap_*" -Recurse | 
-                        Where-Object { $_.LastWriteTime -lt $limitDate } | 
-                        Remove-Item -Force -ErrorAction SilentlyContinue
-                    
-                    if ($doInfo) { Write-Output "[SCRIPT INFO] Storage cleanup complete. Purged clips older than $retentionDays days." }
-                }
-                else {
-                    Write-Output "[SCRIPT ERROR] Folder path: '$targetFolder' not found!"
-                }
-            }
-            
         }
+
         "^(motion_update|motion_updated)$" {
             <#
                 JSON: {"type":"motion_update","timestamp":"2026-11-09T14:24:21.8372573-05:00",
@@ -260,6 +238,7 @@ try {
                 Write-Output "[SCRIPT INFO] Confidences: $($confidences -join ', ')"
             }
         }
+
         "^(objects_detected|objects_predicted)$" {
             <#
                 JSON: {"type":"objects_predicted","timestamp":"2026-11-11T11:02:28.212132-05:00",
@@ -287,6 +266,7 @@ try {
                 Write-Output "[SCRIPT INFO] Confidences: $($confidences -join ', ')"
             }
         }
+
         "inferencing_avg" {
         <#        
             JSON: {"type":"inferencing_avg","timestamp":"2026-11-13T16:26:24.136549805-05:00",
@@ -296,6 +276,26 @@ try {
             if ($doDebug) { Write-Output "[SCRIPT DEBUG] PowerShell Stats Tracker: Model running stable" }
             if ($doDebug) { Write-Output "[SCRIPT DEBUG] JSON: $jsonInput" }
         }
+
+        "storage_purge" {
+        <#        
+            JSON: {"type":"storage_purge","timestamp":"2026-12-02T00:15:00.123456-05:00",
+                    "camera_name":"Driveway","purged_files_count":42}
+        #>
+            if ($doInfo)  { Write-Output "[SCRIPT INFO] Storage purge event detected." }
+            if ($doDebug) { Write-Output "[SCRIPT DEBUG] JSON: $jsonInput" }
+
+            $timestamp       = $event.timestamp
+            $cameraName      = $event.camera_name
+            $purgedFileCount = $event.purged_files_count
+
+            if ($doInfo) {
+                Write-Output "[SCRIPT INFO] Timestamp: $timestamp"
+                Write-Output "[SCRIPT INFO] Camera Name: $cameraName"
+                Write-Output "[SCRIPT INFO] Files purged: $purgedFileCount"
+            }
+        }
+
         Default {
             Write-Output "[SCRIPT ERROR] Unknown event type: $eventType, JSON: $jsonInput"
         }

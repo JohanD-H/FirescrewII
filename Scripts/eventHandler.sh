@@ -7,6 +7,7 @@
 # Define what to play during a motion-start/started event
 DO_WAVE=true
 WAV_FILE="./sounds/doorbell.wav"
+WAV_GAIN=1.0
 
 DO_MP3=false
 MP3_FILE="./sounds/alert.mp3"
@@ -15,11 +16,6 @@ DO_SOUNDS=false
 
 # Text-to-speech settings
 DO_SPEECH=false
-
-# Automatic storage cleanup during motion-end/ended event
-DO_CLEAN=true
-TARGET_FOLDER="./rec/hi"
-RETENTION_DAYS=7
 
 # Logging verbosity
 DO_INFO=true
@@ -69,6 +65,58 @@ has_audio_device() {
     # PulseAudio or PipeWire socket active (e.g., WSLg or desktop Linux)
     [[ -n "$PULSE_SERVER" || -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pulse/native" || -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ]] && return 0
     return 1
+}
+
+# Helper to boost and cache a .wav file in /tmp before playing
+play_boosted_wav_cache() {
+    local file="$1"
+    local gain="${2:-1.0}"
+
+    if [[ ! -f "$file" ]]; then
+        echo "[SCRIPT ERROR] Audio file not found: $file"
+        return 1
+    fi
+
+    # Skip processing if gain is 1.0 (unmodified) or 0.0
+    if awk "BEGIN { exit !($gain == 1.0 || $gain == 0.0) }"; then
+        play_audio "$file"
+        return $?
+    fi
+
+    # Build cache filename matching PowerShell: <BaseName>_<Size>_<Mtime>_g<Gain>.wav
+    local base_name size mtime cache_file
+    base_name=$(basename "${file%.*}")
+    if [[ "$DISTRO" == "macos" ]]; then
+        size=$(stat -f%z "$file")
+        mtime=$(stat -f%m "$file")
+    else
+        size=$(stat -c%s "$file")
+        mtime=$(stat -c%Y "$file")
+    fi
+    cache_file="${TMPDIR:-/tmp}/${base_name}_${size}_${mtime}_g${gain}.wav"
+
+    # Generate boosted WAV once and cache it
+    if [[ ! -f "$cache_file" ]]; then
+        if command -v ffmpeg >/dev/null 2>&1; then
+            if ! ffmpeg -y -loglevel error -i "$file" -af "volume=${gain}" "$cache_file"; then
+                echo "[SCRIPT ERROR] Failed to boost WAV with ffmpeg; falling back to original."
+                play_audio "$file"
+                return $?
+            fi
+        elif command -v sox >/dev/null 2>&1; then
+            if ! sox -v "$gain" "$file" "$cache_file"; then
+                echo "[SCRIPT ERROR] Failed to boost WAV with sox; falling back to original."
+                play_audio "$file"
+                return $?
+            fi
+        else
+            echo "[SCRIPT ERROR] Neither ffmpeg nor sox found to boost WAV; playing original."
+            play_audio "$file"
+            return $?
+        fi
+    fi
+
+    play_audio "$cache_file"
 }
 
 # Helper to play audio files cross-platform (Linux ALSA/Pulse/FFmpeg or macOS)
@@ -152,8 +200,8 @@ case "$EVENT_TYPE" in
         fi
 
         if [[ "$DO_WAVE" == true ]]; then
-            if play_audio "$WAV_FILE"; then
-                [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] Played $WAV_FILE successfully."
+            if play_boosted_wav_cache "$WAV_FILE" "$WAV_GAIN"; then
+                [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] Played $WAV_FILE (gain: $WAV_GAIN) successfully."
             fi
         fi
 
@@ -190,17 +238,7 @@ case "$EVENT_TYPE" in
             echo "[SCRIPT INFO] Classes: $CLASSES"
             echo "[SCRIPT INFO] Confidences: $CONFIDENCES"
         fi
-
-        if [[ "$DO_CLEAN" == true ]]; then
-            [[ "$DO_INFO" == true ]] && echo "[SCRIPT INFO] Storage cleanup starting."
-            if [[ -d "$TARGET_FOLDER" ]]; then
-                find "$TARGET_FOLDER" -type f \( -name "clip_*" -o -name "meta_*" -o -name "snap_*" \) -mtime +"$RETENTION_DAYS" -delete
-                [[ "$DO_INFO" == true ]] && echo "[SCRIPT INFO] Storage cleanup complete. Purged clips older than $RETENTION_DAYS days."
-            else
-                echo "[SCRIPT ERROR] Folder path: '$TARGET_FOLDER' not found!"
-            fi
-        fi
-        ;;
+       ;;
 
     motion_update|motion_updated)
         [[ "$DO_INFO" == true ]]  && echo "[SCRIPT INFO] Motion update event detected."
@@ -238,6 +276,21 @@ case "$EVENT_TYPE" in
 
     inferencing_avg)
         [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] Bash Stats Tracker: Model running stable"
+        ;;
+
+    storage_purge)
+        [[ "$DO_INFO" == true ]]  && echo "[SCRIPT INFO] Storage purge event detected."
+        [[ "$DO_DEBUG" == true ]] && echo "[SCRIPT DEBUG] JSON: $JSON_INPUT"
+
+        TIMESTAMP=$(printf '%s' "$JSON_INPUT"         | jq -r '.timestamp // ""')
+        CAMERA_NAME=$(printf '%s' "$JSON_INPUT"       | jq -r '.camera_name // ""')
+        PURGED_FILE_COUNT=$(printf '%s' "$JSON_INPUT" | jq -r '.purged_files_count // 0')
+
+        if [[ "$DO_INFO" == true ]]; then
+            echo "[SCRIPT INFO] Timestamp: $TIMESTAMP"
+            echo "[SCRIPT INFO] Camera Name: $CAMERA_NAME"
+            echo "[SCRIPT INFO] Purged file count: $PURGED_FILE_COUNT"
+        fi
         ;;
 
     *)

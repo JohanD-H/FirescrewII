@@ -9,6 +9,17 @@
     "modelFile": "",
     "modelConfig": "",
     "printDebug": "debug",
+
+    "purge": {
+        "isActive": true,
+        "repeatEvery": "week",
+        "purgeDay": "sunday",
+        "repeatTime": "00:15",
+        "retentionDays": 7,
+        "_ignore targetFolder": "./rec/hi",
+        "_ignore purgeRoutine": "./Scripts/Purge_Routine.xx"
+    },
+    
     "video": {
         "hiResPath": "rec/hi",
         "recodeTsToMp4": true,
