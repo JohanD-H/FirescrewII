@@ -1,391 +1,198 @@
-![logo](media/logo.svg)
-
 # Firescrew
-[![](https://img.shields.io/static/v1?label=&message=Quick%20Start%20Demo&color=green)](#quick-start-demo)
-[![Twitter Follow](https://img.shields.io/twitter/follow/8ffChief)](https://twitter.com/8ffChief)
-[![Slack](https://img.shields.io/badge/Slack-Join%20Us-%25234A154B?labelColor=purple&color=red)](https://join.slack.com/t/8ff/shared_invite/zt-217rrews6-3kUh5K1UQPPEctPt5kC2vA)
-[![Docs](https://img.shields.io/badge/Docs-View-blue)](https://8ff.github.io/firescrew/)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Server-blue.svg?labelColor=757ef8&color=green)](https://discord.gg/CgB7nXqv6N)
 
-> Docs: https://8ff.github.io/firescrew/
+<div align="center">
 
-Firescrew is a cutting-edge application written in Go that enables real-time object and motion detection from an RTSP network camera. It leverages advanced image processing techniques and machine learning models to identify specific objects such as cars, people, and more.
+<svg width="680" height="150" viewBox="0 0 680 150" xmlns="http://w3.org">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="flameGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ea580c"/>
+      <stop offset="55%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#facc15"/>
+    </linearGradient>
+    <linearGradient id="lensGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+  </defs>
+  <rect width="680" height="150" rx="16" fill="url(#bgGrad)" stroke="#334155" stroke-width="2"/>
+  <circle cx="82" cy="75" r="44" fill="#0b1120" stroke="url(#flameGrad)" stroke-width="4"/>
+  <path d="M82 39 C96 55, 106 66, 102 84 C99 97, 89 106, 82 108 C75 106, 65 97, 62 84 C58 66, 68 55, 82 39 Z" fill="url(#flameGrad)"/>
+  <circle cx="82" cy="79" r="13" fill="#0f172a" stroke="url(#lensGrad)" stroke-width="3"/>
+  <circle cx="82" cy="79" r="5" fill="#38bdf8"/>
+  <text x="152" y="72" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="2" fill="#f8fafc">FIRESCREW</text>
+  <text x="154" y="102" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="15" font-weight="500" letter-spacing="0.8" fill="#94a3b8">High-Speed Go NVR &amp; Multi-Backend ONNX AI Object Detection</text>
+  <text x="183" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#fdba74">CUDA 12</text>
+  <text x="257" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#7dd3fc">DirectML</text>
+  <text x="340" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#7dd3fc">OpenVINO</text>
+  <text x="418" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#d8b4fe">WebGPU</text>
+  <text x="490" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#86efac">CoreML</text>
+  <text x="577" y="128" text-anchor="middle" font-family="monospace" font-size="11" font-weight="bold" fill="#fde047">YOLOv8/11/26</text>
+</svg>
+
+**Lightweight, cross-platform RTSP network video recorder (NVR) and real-time AI object detector written in Go.**
+
+</div>
+
+---
+
+## Overview
+
+**Firescrew** monitors dual-stream RTSP cameras (or local video files), filters out static background scenery using fast pixel-delta motion gating and polygon/box ignore zones, and runs real-time **YOLOv8, YOLO11, or YOLO26** object detection on active frames.
+
+When a configured target object (`person`, `car`, `truck`, `dog`, etc.) enters or moves within the scene, Firescrew:
+* Captures a **high-resolution prebuffered video clip** (`.ts` with optional zero-CPU `.mp4` remuxing)
+* Saves annotated **high-resolution snapshots** and builds animated event GIFs
+* Serves a built-in **WebUI** and live **MJPEG debug stream**
+* Dispatches real-time JSON events to **MQTT**, **Webhooks (Home Assistant)**, **Slack**, **Pushover**, or custom **PowerShell / Bash scripts**
+
+---
 
 ## Key Features
-- **Real-Time Motion Detection**: Firescrew can detect motion from a live feed and provide real-time alerts.
-- **Object Identification**: Identify specific objects like cars and people in real-time.
-- **Model Flexibility**: Firescrew can use the latest YOLOv8 model, MobileNET with Coral TPU or YOLOv8s with CoreML (MAC Only) for enhanced performance.
-- **Performance**: Firescrew takes full advantage of Go's concurrency handling and speed, providing a high-performance solution for real-time image processing.
-- **RTSP Network Camera Support**: Firescrew is compatible with RTSP network cameras, extending its applicability in a wide range of scenarios.
-- **MQTT/Webhook/Script/Slack**: Firescrew can send events to MQTT/Webhook/Script/Slack for further processing.
-- **Natural Language Search**: Firescrew supports natural language processing for searching events based on time/type/camera.
-- **In-House Quality Control**: At Firescrew, we believe in sampling our own "product," chasing the next high in innovation like caffeine-fueled engineers on a coding binge. We don't just build technology; we live it, breathe it, and occasionally spill coffee on it – all to ensure we're delivering a product that's up to snuff!
 
-```
-Things added/fixed in last 3 days:
-- Added CoreML YoloV8s (Mac only)
-- Added MQTT/Webhook/ScriptHook/Slack support!
-- Added ffprobe timeout/Fixed MQTT port in template/Added docs page
-- Added inference statistics and much more!
-- Fixed Coral TPU model detection
-- Performance updates for model adapters
-- Discord server has been added
-- Docker image will now fetch latest binaries from github at runtime
-- Fixed ffprobe ftps parsing/Added resolution/fps bypass parameters
+* **Dual-Stream Architecture:** Runs lightweight motion & AI inference on your camera's sub-stream (`deviceUrl`) while continuously prebuffering and recording full-resolution video from your main stream (`hiResDeviceUrl`).
+* **Zero-Bloat Dynamic Runtime Loading:** Both ONNX models and ONNX Runtime native libraries are loaded dynamically from disk (`./models` and `./lib`)—keeping the compiled `firescrew` binary small and letting you switch hardware accelerators without recompiling.
+* **Self-Contained Cross-Platform Library Fetchers:** Included `Fetch_Libraries.sh` (Linux/macOS) and `Fetch_Libraries.ps1` (Windows) scripts automatically download and assemble all 9 platform/accelerator runtime directories—including **self-contained CUDA 12 + cuDNN 9** libraries so end users only need an NVIDIA GPU driver installed.
+* **Flexible Inference Modes:**
+  * **Native Go ONNX Runtime (`onnxModel` set):** Zero-overhead in-process inference supporting **CPU**, **CUDA**, **DirectML**, **OpenVINO**, and **CoreML**.
+  * **Embedded or Remote Python Detector (`embeddedObjectScript` / `networkObjectDetectServer`):** Supports **WebGPU** (`onnxruntime-ep-webgpu`), Coral EdgeTPU, or offloading AI inference over TCP to a dedicated GPU server on your LAN.
+* **Smart False-Positive Suppression:**
+  * **Ignore Zones (`ignoreAreasClasses`):** Class-specific or global bounding boxes with live visual overlay (`streamDrawIgnoredAreas`).
+  * **Stationary Object Memory:** Remembers parked vehicles and stationary objects (`objectCenterMovementThreshold` / `objectAreaThreshold`) so swaying trees or shadows do not trigger repeated alerts.
+  * **Glitch / IR Cut Filter Protection:** Automatically skips corrupted frames or day/night IR transitions where >45% of pixels change simultaneously.
+* **Automated Storage Retention & Telemetry:** Built-in cross-platform scheduler (`purge`) automatically removes expired recordings (`clip_*`, `meta_*`, `snap_*`) on a configurable daily/weekly/monthly/yearly schedule—or hands off cleanup to custom PowerShell/Bash routines—while periodic statistics can be exported to external scripts (`statisticsScript`) for CSV or database logging.
 
-In November 2026:
-- Made fully os aware (as far as paths), be it linux, MasOS or Windows.
-- Added ignoreAreaClasses box naming in streamImage, this allows each box to have a name
-  and makes ingoreAreas easily identifiable (when there are many ignoreAreaClasses defined)!
-- Changed embeddedObjectScript checking. It is less restrictive, especially if yolo.. is used, 
-  why require a script needing to be specified by a specific name?
-- All 80 COCO objects are added using free font in the WebUI.
-- Enhanced the getDimentions html
-- Code is reworked, example main() function split into multiple functions.
-- Some issues found during testing fixed!
-- Yolo11<n,s,m> added.
-- Both the native Go ONNX backend and the Python TCP inference server now support YOLOv8, YOLO11,
-  and YOLO26 across DirectML, OpenVINO, CUDA, CoreML, and CPU.
-- networkObjectDetectServer, everything is configurable right from config.json, what changed:
-    - Default ("networkObjectDetectServer": ""): Runs locally on 127.0.0.1:8555.
-      Native Go ONNX (onnxModel != ""): Skips script and remote checks completely.
-    - Port conflict ("networkObjectDetectServer": "127.0.0.1:9001" with EmbeddedObjectScript set):
-      Launches Python on 127.0.0.1:9001 and connects Go to 127.0.0.1:9001 automatically.
-      Local Python Script (onnxModel == "" and embeddedObjectScript != ""): Resolves the script path,
-      verifies both the script and OnnxScriptModel exist on disk, and launches Python on
-      NetworkObjectDetectServer (defaulting to 127.0.0.1:8555).
-    - Remote AI server ("networkObjectDetectServer": "192.168.1.50:8555" with onnxModel == "",
-      "EmbeddedObjectScript": ""):
-      Connects over the network to a dedicated GPU machine running objectDetectServerYolo.py
-       --host 0.0.0.0 --port 8555.
-```
+---
 
-## Quick Start Demo
-```Linux
-docker run --rm -it -p 8080:8080 8fforg/firescrew:latest demo
-```
+## Quick Start
 
-`# Point your browser to http://localhost:8080`
+### 1. Prerequisites
+* **Go 1.22+** (to build from source)
+* **FFmpeg & FFprobe** installed and available in your system `PATH`
+* *(Optional, only for WebGPU / Python script mode)* **Python 3.10–3.13** with `ultralytics`, `onnx`, `onnxruntime`, and `onnxruntime-ep-webgpu`
 
-## WebUI
-WebUI Supports natural language processing for searching events, here are some of the examples:
-- **Today & Yesterday:**
-    - `today`
-    - `today 8am`
-    - `yesterday 3pm`
-- **Specific Dates:**
-    - `august 15th 10am`
-    - `last friday 2pm`
-- **Ranges:** Supports `from/to` and `between/and ranges`
-    - `from july 7th 5pm to july 7th 6pm`
-    - `last tuesday between 1pm and 2pm`
-- **With Keywords:**
-    - `people cars today between 10am and 1pm`
-- **With Camera Name**
-    - `front cars today`
-- **Week**
-    - `This week`
-    - `Last week`
-    - `Weekend`
-- **Month**
-    - `This month`
-    - `Last month`
-- **Year**
-    - `This year - Just be aware what (i.e. how many files) is asked for!`
-    - `Last yaer - Just be aware what (i.e. how many files) is asked for!`
+### 2. Fetch ONNX Runtime Libraries (`./lib`)
+Run the library fetcher for your operating system from the repository root. This creates the `./lib` directory with all supported CPU and GPU execution providers:
 
-* Background color of the events signify the same event to make it easier to separate them
-![demo2](media/demo.png)
-
-
-## Installation
-### Docker
-```bash
-docker pull 8fforg/firescrew:latest
-```
-
-### Local
-Firescrew leverages the capabilities of `ffmpeg` to ensure optimal performance and broad compatibility, you will need to install it before use.
-```bash
-apt-get install ffmpeg
-pip3 install ultralytics
-curl -o firescrew -L https://github.com/8ff/firescrew/releases/download/latest/firescrew.linux.amd64 && chmod +x firescrew
-```
-
-
-## Usage
-### Docker
-Generate config
-```bash
-# Store template config in config.json
-docker run --rm -it 8fforg/firescrew:latest -t > config.json
-```
-
-Run
-```bash
-# Run with config.json and mount media folder for persistent storage
-docker run --rm -v $(pwd)/media:/media -v $(pwd)/config.json:/config.json -it 8fforg/firescrew:latest /config.json
-```
-
-Serving from Docker
-```bash
-# Serve from ./media on port 8080 (./media must be defined in config.json)
-docker run --rm -p 8080:8080 -it -v $(pwd)/media:/media 8fforg/firescrew:latest -s /media :8080
-```
-
-Using Coral TPU with Docker
-```bash
-lsusb | grep Google
-# Take Bus and Device from the output of the above command and replace [bus] and [device] in the below command
-docker run -d --device=/dev/bus/usb/[bus]/[device] -v config.json:config.json 8fforg/firescrew:latest
-```
-
-Help menu
-```bash
-root@debian:~docker run --rm -it 8fforg/firescrew:latest -h
-Usage: firescrew [configfile]
-  -t, --template, t     Prints the template config to stdout
-  -h, --help, h         Prints this help message
-  -s, --serve, s        Starts the web server, requires: [path] [addr]
-  -v, --version, v      Prints the version
-  -update, --update, update     Updates firescrew to the latest version
+* **Linux / macOS:**
+  ```bash
+  chmod +x Fetch_Libraries.sh
+  ./Fetch_Libraries.sh
   ```
+* **Windows (PowerShell):**
+  ```powershell
+  .\Fetch_Libraries.ps1
+  ```
+  *(Pass `-ForceBundleDirectML` on Windows if packaging a portable release for older Windows 10 systems that lack inbox `DirectML.dll`.)*
 
-### Local
-Create a template config file
-```bash/powershell
-./firescrew -t > config.json
+### 3. Build Firescrew
+```bash
+go build -o firescrew .
 ```
 
-Start object detection
-```bash/powershell
+### 4. Generate a Config & Run
+```bash
+# Generate a starter configuration file
+./firescrew -t > config.json
+
+# Edit config.json with your camera RTSP URLs, model, and preferred accelerator, then run:
 ./firescrew config.json
 ```
 
-Starting WebUI
-```bash/powershell
-./firescrew -s rec/hi :8080
-```
+---
 
+## Hardware Acceleration Backends
 
-## Using Demo Stream from sample video
-This will start a demo stream at `rtsp://localhost:8553/lo` and `rtsp://localhost:8554/hi`
-```bash
-cd demoStream && ./startDemoStream.sh
-```
-```powershell
-cd demoStream ; ./startDemoStream.ps1
-```
+Firescrew dynamically loads the matching runtime library from `onnxLibDir` (`./lib`) based on your OS, architecture, and `motion` flags in `config.json`:
 
-## Command line options
-```bash
+| Backend | OS / Arch | `lib/` Subdirectory | `config.json` Setting | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **CUDA 12** | Linux x64 / Win x64 | `linux_amd64_gpu_cuda`<br>`windows_amd64_gpu_cuda` | `"onnxEnableCuda": true`<br>`"onnxGPUDeviceID": 0` | Bundled CUDA 12 + cuDNN 9; requires NVIDIA GPU driver only |
+| **DirectML** | Windows x64 | `windows_amd64_gpu_dml` | `"onnxEnableDirectML": true`<br>`"onnxGPUDeviceID": 0` | Works on NVIDIA, AMD, and Intel DX12 GPUs |
+| **OpenVINO** | Linux x64 / Win x64 | `linux_amd64_openvino`<br>`windows_amd64_openvino` | `"onnxEnableOpenVINO": true`<br>`"onnxGPUDeviceID": -1` | `-1` = `AUTO:GPU,CPU`, `0` = `GPU.0`, `-2` = `CPU` |
+| **CoreML** | macOS ARM64 | `osx_arm64` | `"onnxEnableCoreMl": true` | Apple Silicon M1/M2/M3/M4 acceleration |
+| **WebGPU** | Linux / Windows | *(Python Plugin EP)* | `"onnxModel": ""`<br>`"EmbeddedObjectScript": "./assets/objectDetectServerYolo.py"`<br>`"onnxEnableWebGPU": true` | Cross-vendor Vulkan/DX12 acceleration via `onnxruntime-ep-webgpu` |
+| **CPU** | Linux x64/ARM64,<br>Win x64, macOS | `linux_amd64_cpu`<br>`linux_arm64_cpu`<br>`windows_amd64_cpu`<br>`osx_arm64` | All `onnxEnable*` flags `false` | Default fallback; runs on any hardware |
+
+---
+
+## Performance Benchmarks
+
+Full 50-iteration latency benchmarks (`640x640` input) across **YOLOv8**, **YOLO11**, and **YOLO26** (`n`, `s`, `m`, `l`, `x`) are available in [benchmark.md](benchmark.md).
+
+### Summary Highlights (`yolo26n` / `yolo26s` Average Inference Latency)
+
+| Hardware Platform | CPU | OpenVINO (iGPU) | WebGPU | CUDA | DirectML |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Intel Core i7-1185G7 + Iris Xe + NVIDIA T500** *(Win 11)* | 44.2 / 98.8 ms | 30.6 / 56.0 ms | 20.0 / 45.0 ms | 21.2 / 35.8 ms | **19.5 / 31.7 ms** |
+| **AMD FX-9800P + Radeon R7 APU** *(Win 11)* | 261.6 / 738.8 ms | — | **97.3** / 216.1 ms | — | 107.4 / **181.7 ms** |
+| **Intel Celeron B820 @ 1.70 GHz** *(Ubuntu 26.04, no AVX2)* | **630.3 / 1,990.5 ms** | — | 5,930 / 15,939 ms *(llvmpipe)* | — | — |
+
+### Tuning Recommendations
+* **10–15 FPS Camera Sub-Streams (`66–100 ms` budget):** Use **`yolo26s.onnx`** on CUDA, DirectML, OpenVINO, or WebGPU (`31–56 ms` average).
+* **CPU-Only & Older Integrated GPUs:** Use **`yolo26n.onnx`** (`44 ms` on modern CPUs, `97 ms` on older AMD APUs) and adjust `loStreamFrameDivisor` (`2`–`5`) or `everyNthFrame` (`2`–`5`) to match your CPU budget.
+* **Legacy Pre-Vulkan Hardware:** Keep `"onnxEnableWebGPU": false` so Firescrew uses native CPU execution rather than software Vulkan (`llvmpipe`).
+
+---
+## Configuration Reference (`template.json`)
+
+| Section | Key | Description |
+| :--- | :--- | :--- |
+| **Camera** | `cameraName` | Identifier included in all event payloads, logs, and metadata files. |
+| | `deviceUrl` | Low-resolution RTSP stream URL (or local video file path) for motion & AI detection. |
+| | `hiResDeviceUrl` | High-resolution RTSP stream URL for prebuffered event recording. |
+| | `loStreamParamBypass` / `hiStreamParamBypass` | Manual `{"width", "height", "fps"}` override if `ffprobe` cannot detect stream parameters. |
+| **Video & UI** | `video.hiResPath` | Directory where `.ts`/`.mp4` recordings, `.jpg` snapshots, and `meta_*.json` files are saved. |
+| | `video.recodeTsToMp4` / `onlyRemuxMp4` | Converts `.ts` clips to browser-compatible `.mp4` after each event (`onlyRemuxMp4: true` copies video without re-encoding). |
+| | `video.loStreamFrameDivisor` | Decodes every *N*th frame from the low-res stream (`2` = half frame rate, cutting FFmpeg + motion CPU in half). |
+| | `video.enableWebUI` / `webUIAddr` / `webUIDir` | Built-in web dashboard for browsing recorded events and clips (default `:8080`). |
+| | `enableOutputStream` / `outputStreamAddr` | Live annotated MJPEG stream showing bounding boxes and ignore zones (default `:8040`). |
+| **Motion & AI** | `motion.onnxModel` / `onnxModelsDir` | Model filename (`yolo26s`, `yolo11n_640`, `yolov8s`) and directory (`./Models/models.v26`). |
+| | `motion.onnxLibDir` | Path to the fetched ONNX Runtime libraries (`./lib`). |
+| | `motion.lookForClasses` | COCO class names to trigger events on (e.g., `["car", "truck", "person", "dog"]`). |
+| | `motion.confidenceMinThreshold` | Minimum detection confidence (`0.55`–`0.75` recommended). |
+| | `motion.prebufferSeconds` / `eventGap` | Seconds of video kept before motion starts (`5`) and quiet seconds before ending an event (`15`). |
+| | `ignoreAreasClasses` | List of `{"class": [...], "name": "...", "coordinates": "Top,Bottom,Left,Right"}` exclusion boxes. |
+| **Events** | `events.webhookUrl` | HTTP POST endpoint (e.g., Home Assistant webhook) receiving JSON event payloads. |
+| | `events.scriptPath` | Local script receiving JSON on `stdin` (`.xx` auto-resolves to `.ps1` on Windows and `.sh` on Linux/macOS). |
+| | `events.mqtt` / `events.slack` | Optional MQTT broker (`host`, `port`, `user`, `password`, `topic`) and Slack webhook integration. |
+| | `notifications` | Optional Pushover alerts (`enablePushoverAlerts`, `pushoverAppToken`, `pushoverUserKey`) with snapshot/GIF attachments. |
+
+| **Telemetry & Purge** | `printDebug` | Minimum log level to display: `error`, `warning`, `event`, `notice`, `info`, or `debug` (default: `error`). |
+| | `statisticsInterval` | Interval in minutes for console statistics summaries and `inferencing_avg` telemetry events (default: `1`). |
+| | `statisticsScript` | Optional external script receiving periodic JSON metrics on `stdin` for CSV/database logging (`.xx` auto-resolves to `.ps1`/`.sh`). |
+| | `purge.isActive` | Enables or disables the scheduled storage cleanup worker (default: `true`). |
+| | `purge.repeatEvery` / `purgeDay` | Schedule cadence (`day`, `week`, `month`, `year`; default: `week`) and weekday (`sunday`–`saturday`; default: `sunday`). |
+| | `purge.repeatTime` | 24-hour local time (`HH:MM`) to trigger cleanup (default: `00:15`). |
+| | `purge.retentionDays` | Number of days to keep recordings before deletion (default: `7`). |
+| | `purge.targetFolder` | Directory to purge (defaults to `video.hiResPath`). |
+| | `purge.purgeRoutine` | Optional external `.ps1`/`.sh` script to handle cleanup instead of Go's built-in purge (supports `[PURGED_COUNT] <N>` stdout reporting). |
+
+---
+
+## CLI Flags
+
+```text
 Usage: firescrew [configfile]
-  -t, --template, t     Prints the template config to stdout
-  -h, --help, h         Prints this help message
-  -s, --serve, s        Starts the web server, requires: [path] [addr]
-  -v, --version, v      Prints the version
-  -update, --update, update     Updates firescrew to the latest version
+  -t, --template, t          Prints the template config to stdout
+  -h, --help, h              Prints this help message
+  -s, --serve, s             Starts the standalone WebUI server: firescrew -s [path] [addr] [optional: configfile]
+  -v, --version, v           Prints the version
+  -update, --update, update  Updates firescrew to the latest version
 ```
 
-## Benchmarks!
-#### `YOLOV8S` Running CUDA 11.8 on `RTX 4090`
-```
-Min Time: 16.369294ms, Max Time: 1.748422882s, Avg Time: 20.55754ms, Count: 500
-50th: 16.787455ms, 90th: 17.206168ms, 99th: 27.898232ms
-```
+---
 
-#### `YOLOV8S` Running CUDA 11.8 on `RTX 3090`
-```
-Min Time: 15.337001ms, Max Time: 1.931347977s, Avg Time: 28.308399ms, Count: 500
-50th: 24.313751ms, 90th: 25.290932ms, 99th: 34.881259ms
-```
+## License
 
-#### `YOLOV8S` Running CoreML on `M1 Mac`
-```
-Min Time: 32.435875ms, Max Time: 53.711166ms, Avg Time: 35.725131ms, Count: 500
-50th: 35.232417ms, 90th: 37.851167ms, 99th: 44.405792ms
-```
+See [LICENSE](LICENSE) for details.
 
-#### `YOLOV8S` Running CPU on Core i5-8500T @ 2.10GHz
-```
-Min Time: 103.251637ms, Max Time: 308.058517ms, Avg Time: 120.917971ms, Count: 500
-50th: 116.531572ms, 90th: 126.291139ms, 99th: 230.462122ms
-```
-
-## Dependencies Installation for YOLOv8
-Docker image already includes everything you need to get started but if you choose to run manually and use YoloV8 model, you will need to install the Ultralytics dependencies.
-You can do this by running the following command:
-```bash
-    pip3 install ultralytics
-```
-This command installs the Ultralytics package which includes the necessary dependencies for the YOLOv8 model.
-If you encounter any problems during the installation, or you're looking for more advanced setup instructions, please refer to the [Ultralytics Quick Start Guide](https://docs.ultralytics.com/quickstart/).
-Note: Make sure you have Python and pip (or pip3) installed on your system before running these commands. Ensure that your Python environment is properly set up and is compatible with the YOLOv8 model requirements.
-
-## Dependencies Installation for EdgeTPU Coral
-If you choose to use the EdgeTPU model via the Python adapter for faster and more accurate detection, you will need to install the Ultralytics dependencies.
-You can do this by running the following command:
-```bash
-pip3 install pycoral numpy Pillow
-```
-
-## Running YOLOV8s with CoreML (Mac Only)
-This has been tested working on `M1/M2 MacOS 13.4.1`, it works when using `python3.10` and not `3.11`
-```bash
-git clone https://github.com/8ff/firescrew && cd firescrew/assets
-pip3.10 install coremltools Pillow
-./objectDetectServerCoreML.py
-```
-Now in your config.json file set `"networkObjectDetectServer": "",` addr:8555 where `addr` is the ip of your machine running the above script
-
-## RTSP Camera Stream URLs
-Firescrew supports two different RTSP camera streams: a low resolution stream (`deviceUrl`) and a high resolution stream (`hiResDeviceUrl`). These streams are used for different purposes and should be set up accordingly.
-The `deviceUrl` should be set to a low resolution video feed, typically around 640x360. This stream is used for motion detection. Note that the resolution of this stream significantly impacts the CPU usage. A higher resolution will lead to more CPU usage, so it is recommended to keep this stream at a lower resolution.
-The `hiResDeviceUrl` should be set to a high resolution video feed, such as 1080p or higher. This stream is used to store video clips of motion events. As this stream is not used for motion detection, it can handle higher resolutions, enabling the capture of more detail in the recorded video clips.
-Firescrew uses tcp for RTSP streams by default to avoid lost frames. If you camera does not support tcp - please open an issue and we will add support for it.
-
-## Configuration
-Firescrew uses a JSON configuration file for its settings. Here is a brief explanation of the various configuration parameters:
-
-```json
-{
-    "cameraName": "", // This will be used in the video file metadata to identify which camera the clip belongs to
-    "deviceUrl": "", // URL of the low resolution video feed.
-        "loStreamParamBypass": { // With some cameras ffprobe may not return the correct resolution, you can use this to bypass it
-        "width": 0,
-        "height": 0,
-        "fps": 0
-    },
-    "hiResDeviceUrl": "", // URL of the high resolution video feed.
-        "hiStreamParamBypass": { // With some cameras ffprobe may not return the correct resolution, you can use this to bypass it
-        "width": 0,
-        "height": 0,
-        "fps": 0
-    },
-    "useEmbeddedSSDMobileNetV1Model": false, // If true, modelFile and modelConfig dont need to be specified as the embedded version of SSDMobileNetV1 will be used.
-    "modelFile": "", // Path to the .pb file of the model.
-    "modelConfig": "", // Path to the .pbtxt file of the model configuration.
-    "printDebug": false, // If true, debug information will be printed.
-    "video": {
-        "hiResPath": "", // Path where high-resolution videos are stored.
-        "recodeTsToMp4": true, // To lower cpu usage, HI res clips are stored in original format, in order to play these clips in every browser, set this to true. After every event end, clips will be recoded to mp4.
-        "onlyRemuxMp4": true // Instead of doing re-encode, it will only remux the .mp4. This saves cpu usage and should work for most. If you are unable to play the videos in the browser, set this to false.
-    },
-    "motion": {
-        "confidenceMinThreshold": 0.3, // Minimum threshold for object detection. Range: 0.0 - 1
-        "lookForClasses": [], // Array of classes that the model should look for. Typically: ["car", "truck", "person", "bicycle", "motorcycle", "bus", "cat", "dog", "boat"]
-        "onnxModel": "yolov8n",
-        "onnxEnableCoreMl": true,
-        "embeddedObjectScript": "objectDetectServerYolo.py", // Options are objectDetectServerYolo.py (YOLOV8), objectDetectServerCoral.py (EdgeTPU Coral TPU)
-        "networkObjectDetectServer": "", // Address of the network object detection server.
-        "prebufferSeconds": 10, // Number of seconds to prebuffer before the motion event.
-        "eventGap": 30 // Gap between events in seconds.
-    },
-    "pixelMotionAreaThreshold": 50.00, // Minimum pixel motion area for an event to be triggered and passed to object detection.
-    "objectCenterMovementThreshold": 50.0, // For stationary objects, minimum distance the center of an object should move for an event to be be considered new.
-    "objectAreaThreshold": 2000.0, // For stationary objects, difference in area of a bounding box to consider object as new.
-    "ignoreAreasClasses": [
-        // Array of classes and corresponding coordinates that should be ignored. Coordinates can be generated using getDimensions param.
-        {"class": [], "coordinates": ""},
-    ],
-    "streamDrawIgnoredAreas": true, // If true, ignored areas will be drawn on the stream.
-    "enableOutputStream": true, // If true, an output stream will be enabled.
-    "outputStreamAddr":, "" // Address of the output stream. Eg: 0.0.0.0:8050
-        "events": { 
-        "webhookUrl": "", // POST request will be made to this url for every event.
-        "scriptPath": "", // JSON string will be piped to STDIN of this script for every event. Example script can be found in assets/eventHandler.sh
-        "slack": {
-            "url": "" }, // JSON will be sent to this slack webhook for every event.
-        "mqtt": { // JSON will be sent to this MQTT server for every event.
-            "host": "broker.hivemq.com",
-            "port": 1883,
-            "user": "",
-            "password": "",
-            "topic": "firescrew"
-        }
-    },
-    "notifications": {
-        "enablePushoverAlerts": true, // If true, pushover alerts will be enabled.
-        "pushoverAppToken": "", // Place your pushover App Token here for realtime notifications
-        "pushoverUserKey" :"" // Place your pushover User Key here for realtime notifications
-    }
-}
-```
-
-## Performance
-Firescrew's performance has been meticulously examined and optimized to ensure the fastest and most reliable object detection. The key aspects of this examination include comparing different RTSP feed methods and evaluating various model object detections. Here are the details:
-
-### Motion Detection Mechanism
-Motion detection system operates in two stages to optimize resource usage and deliver accurate results:
-
-1. **Event-Based Motion Check**:
-   - If there is an active motion-triggered event, the system directly proceeds to object detection.
-   - If no active event is detected, the system compares the amount of changed pixels between consecutive frames.
-   - This is done to avoid wasting CPU cycles and also to avoid missing objects once motion has been triggered.
-
-2. **Pixel Change Threshold**:
-   - A threshold defined in `objectAreaThreshold` is used to determine significant changes between frames.
-   - If the changes exceed this threshold, the frame is considered for further analysis.
-   - While it's difficult to have a value that fits all use cases, this approach helps reduce CPU usage as it has a lower cost than object detection.
-
-3. **Object Detection**:
-   - The frame, if qualified through the above stages, is passed to an object detection model.
-   - We use either YOLOv8 or Coral Edge TPU for object detection, depending on the configuration.
-   - After extensive testing, this setup has been found to offer the best balance between accuracy and resource consumption.
-
-The project continues to evolve, with a focus on enhancing performance and lowering resource consumption for an even more efficient and robust motion detection solution.
-
-
-### RTSP Feed Comparison
-Three different methods for parsing RTSP feeds were tested:
-- **GoCV RTSP Feed**: Utilized the GoCV library to handle RTSP feeds.
-- **GoRTSP Feed**: Utilized the GoRTSP library for RTSP feed handling.
-- **FFmpeg Command**: Employed FFmpeg commands to parse RTSP feeds.
-
-Among these, using the FFmpeg command was found to be the fastest and most compatible between RTSP feeds. This approach not only delivered superior speed but also ensured broad compatibility across different types of RTSP feeds.
-
-### Model Object Detection Comparison
-Two primary models were examined for object detection:
-- **Golang MobileNET**: This built-in Go model was tested for object detection capabilities.
-- **YOLOv8**: The YOLOv8 model was examined via a Python adapter for faster and more accurate detection.
-
-The comparison clearly revealed that YOLOv8 outperformed the Golang MobileNET in both speed and quality. The detection was faster, and the quality of object identification was much better with YOLOv8.
-
-### Conclusion
-Based on these comprehensive performance tests, Firescrew has adopted the use of the FFmpeg command for RTSP feed handling and the YOLOv8 model for object detection. This decision ensures the delivery of a fast, accurate, and high-quality solution for real-time object and motion detection. Additionally, the implementation of a network model adapter allows the support of any desired model detection, providing flexibility and adaptability for various use cases.
-
-## Running remote object detectors
-```bash
-git clone https://github.com/8ff/firescrew && cd firescrew/assets
-# YOLOV8
-./objectDetectServerYolo.py
-
-# Coral TPU
-./objectDetectServerCoral.py
-```
-
-
-## Contribute Your Ideas
-Your input is highly valued! If you have ideas for new features, enhancements, or anything else you'd like to see in Firescrew you can contribute your ideas and suggestions by:
-
-- **Opening an Issue**: If you have a specific idea or request, please consider first using the discussion section as detailed below. For bugs or clearly defined enhancements, you can open a new issue in the GitHub repository. Be sure to describe your idea in detail so that it can be fully understood and considered.
-
-- **Participating in Discussions**: Feel free to join existing discussions or start a new one in the discussion section of the repository. **This is the preferred place for sharing wishlists and brainstorming ideas.** By sharing your thoughts here, you can engage with other users, contribute to the ongoing development of Firescrew, and see your ideas evolve into implementable features.
-
-Your insights and perspectives are vital in shaping the future of Firescrew. Together, we can make it even better! Discussions serve as a dynamic space for collaboration and creativity, and ideas from this section may well be selected for future implementation. Let's work together to continue to innovate and improve Firescrew.
-
-**Stay Updated**: For the latest updates and news, please consider following [8ffChief on Twitter](http://twitter.com/8ffChief). Stay connected and be the first to know about new features, releases, and more!
-
-## Recent Changes
-### Release 2023-08-14
-
-#### What's Changed
-- **Remove all use of GOCV CGO in favor of pure go**: This will allow for easier cross compilation,faster builds and significant performance improvements
-- **Build docker container to support Linux/Windows/MacOS - AMD64/ARM64**: This will allow for easier deployment
-- **Add support for EdgeTPU Coral TPU**: This will allow for faster and more accurate detection
-- **Remove support for native MobileNET model via GOCV**: This will allow for easier cross compilation,faster builds, models like YOLO and EdgeTPU Coral TPU have shown much better performance and lower resource usage
-
-
-## Roadmap
-- TBD
-- Yaml Config ?
+Usage: firescrew [configfile]
+  -t, --template, t          Prints the template config to stdout
+  -h, --help, h              Prints this help message
+  -s, --serve, s             Starts the standalone WebUI server: firescrew -s [path] [addr] [optional: configfile]
+  -v, --version, v           Prints the version
+  -update, --update, update  Updates firescrew to the latest version
