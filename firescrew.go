@@ -1488,116 +1488,6 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
 	}
 }
-/*
-func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
-	var cmdArgs []string
-	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
-		cmdArgs = []string{
-			"-rtsp_transport", "tcp",
-            "-ec", "0",
-			"-timeout", "5000000", // 5-second socket timeout (microseconds)
-			"-i", rtspURL,
-		}
-	} else {
-		// Local file path simulation mode
-		cmdArgs = []string{
-			"-re",
-			"-stream_loop", "-1",
-			"-i", rtspURL,
-		}
-	}
-
-	divisor := runtimeConfig.LoStreamFrameDivisor
-	if divisor <= 0 {
-		divisor = 1
-	}
-
-	cmdArgs = append(cmdArgs,
-		"-nostats",
-		"-loglevel", "warning",
-		"-analyzeduration", "1000000",
-		"-probesize", "1000000",
-		"-vf", fmt.Sprintf("select=not(mod(n\\,%d))", divisor),
-		"-fps_mode", "vfr",
-		"-c:v", "png",
-		"-f", "image2pipe",
-		"-hide_banner",
-		"-",
-	)
-
-	cmd := exec.Command("ffmpeg", cmdArgs...)
-	stderrBuffer := &tailBuffer{maxBytes: 4096}
-	cmd.Stderr = stderrBuffer
-
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		msgChannel <- FrameMsg{Error: err.Error()}
-		return
-	}
-
-	if err := cmd.Start(); err != nil {
-		pipe.Close()
-		msgChannel <- FrameMsg{Error: err.Error()}
-		return
-	}
-
-	// Ensure ffmpeg process and pipe are always cleaned up on any return path
-	defer func() {
-		pipe.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	}()
-
-	frameData := bytes.NewBuffer(nil)
-	isFrameStarted := false
-	buffer := make([]byte, 8192)
-
-	for {
-		n, err := pipe.Read(buffer)
-		if err != nil {
-			if err != io.EOF {
-				msgChannel <- FrameMsg{Error: "RTSP pipe read error: " + err.Error()}
-			}
-			break
-		}
-
-		frameData.Write(buffer[:n])
-
-		if bytes.HasPrefix(frameData.Bytes(), []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
-			isFrameStarted = true
-		}
-
-		if isFrameStarted && bytes.HasSuffix(frameData.Bytes(), []byte{0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82}) {
-			img, err := png.Decode(bytes.NewReader(frameData.Bytes()))
-			if err != nil {
-				msgChannel <- FrameMsg{Error: "Failed to decode PNG: " + err.Error()}
-			} else {
-				msgChannel <- FrameMsg{Frame: img}
-			}
-
-			frameData.Reset()
-			isFrameStarted = false
-		}
-
-		if frameData.Len() > 2*1024*1024 {
-			startIdx := bytes.Index(frameData.Bytes(), []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A})
-			if startIdx != -1 {
-				frameData.Next(startIdx)
-				isFrameStarted = true
-			} else {
-				frameData.Reset()
-				isFrameStarted = false
-			}
-		}
-	}
-
-	if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
-		msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
-	}
-}
-*/
 
 func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
 	var cmdArgs []string
@@ -1674,7 +1564,7 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 	buffer := make([]byte, 32*1024)
 
 	for {
-		// Drain any pending start/stop recording commands without slowing down pipe reads
+	// Drain any pending start/stop recording commands without slowing down pipe reads
 	drainControl:
 		for {
 			select {
@@ -1745,121 +1635,6 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 		Log("error", fmt.Sprintf("HI-res FFmpeg STDERR: %s", stderrStr))
 	}
 }
-/*
-func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
-	var file *os.File
-	recording := false
-
-	var cmdArgs []string
-	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
-		cmdArgs = []string{
-			"-rtsp_transport", "tcp",
-			"-timeout", "5000000", // 5-second socket timeout (microseconds)
-			"-i", rtspURL,
-			"-c", "copy",
-			"-f", "mpegts",
-            "-hide_banner",
-			"pipe:1",
-		}
-	} else {
-		cmdArgs = []string{
-			"-re",
-			"-stream_loop", "-1",
-			"-i", rtspURL,
-			"-c", "copy",
-			"-f", "mpegts",
-            "-hide_banner",
-			"pipe:1",
-		}
-	}
-
-	cmd := exec.Command("ffmpeg", cmdArgs...)
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		Log("error", fmt.Sprintf("Error creating HI-res pipe: %v", err))
-		return
-	}
-
-	if err := cmd.Start(); err != nil {
-		pipe.Close()
-		Log("error", fmt.Sprintf("Error starting HI-res ffmpeg: %v", err))
-		return
-	}
-
-	defer func() {
-		if recording && file != nil {
-			_ = file.Close()
-		}
-		pipe.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		_ = cmd.Wait()
-	}()
-
-	type chunkInfo struct {
-		Data []byte
-		Time time.Time
-	}
-
-	prebuffer := make([]chunkInfo, 0)
-	buffer := make([]byte, 4096)
-
-	for {
-		select {
-		case msg := <-controlChannel:
-			if msg.Record && !recording {
-				f, err := os.Create(msg.Filename)
-				if err != nil {
-					Log("error", fmt.Sprintf("Error creating recording file %s: %v", msg.Filename, err))
-					continue
-				}
-				file = f
-				for _, chunk := range prebuffer {
-					if _, err := file.Write(chunk.Data); err != nil {
-						Log("error", fmt.Sprintf("Error writing prebuffer to %s: %v", msg.Filename, err))
-						break
-					}
-				}
-				recording = true
-			} else if !msg.Record && recording {
-				if file != nil {
-					_ = file.Close()
-					file = nil
-				}
-				recording = false
-			}
-
-		default:
-			n, err := pipe.Read(buffer)
-			if err != nil {
-				if err != io.EOF {
-					Log("error", fmt.Sprintf("HI-res RTSP pipe read error: %v", err))
-				}
-				return
-			}
-
-			chunk := make([]byte, n)
-			copy(chunk, buffer[:n])
-			timestamp := time.Now()
-			prebuffer = append(prebuffer, chunkInfo{Data: chunk, Time: timestamp})
-
-			for len(prebuffer) > 1 && timestamp.Sub(prebuffer[0].Time) > prebufferDuration {
-				prebuffer = prebuffer[1:]
-			}
-
-			if recording && file != nil {
-				if _, err := file.Write(buffer[:n]); err != nil {
-					Log("error", fmt.Sprintf("Error writing stream chunk: %v", err))
-					_ = file.Close()
-					file = nil
-					recording = false
-				}
-			}
-		}
-	}
-}
-*/
 
 func recodeToMP4(inputFile string) (string, error) {
 	// Check if the input file has a .ts extension
@@ -2315,20 +2090,18 @@ func startStatsReporter(interval time.Duration) {
             totInf := fmt.Sprintf("(avg: %5.1fms)", totAvg)
 
             Log("notice", fmt.Sprintf("\n"+
-               "Statistics: Up Time: %s,\n"+
+               "Statistics: Up Time: %s, GO Routines: %6d\n"+
 	           "            Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n"+
 	           "    Totals: Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n\n"+
                "            Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
 	           "    Totals: Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
-               "    Purged: Files:            %6d, Total Files:     %6d,\n"+
-               "            GO Routines:      %6d",
-               uptime,
+               "    Purged: Files:            %6d, Total Files:     %6d",
+               uptime, runtime.NumGoroutine(),
                intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
                totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
                intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
                totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts,
                intSnap.PurgedFiles,     totSnap.PurgedFiles,
-               runtime.NumGoroutine(),
             ))
 
 			ceilingMs := getInferenceCeilingMs()
@@ -2391,7 +2164,6 @@ func main() {
 	}
 
 	runtimeConfig.MotionMutex = &sync.Mutex{}
-	//assetsPath := copyAssetsToTemp()
 
 	if cleanupDetector := initObjectDetector(); cleanupDetector != nil {
 		defer cleanupDetector()
@@ -2412,17 +2184,11 @@ func main() {
 		}()
 	}
     
-    startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
-
 	startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
 	startStoragePurgeScheduler()
 
 	frameChannel := make(chan FrameMsg, 1)
 	startRTSPWorkers(frameChannel)
-    /*
-	frameChannel := make(chan FrameMsg)
-	startRTSPWorkers(frameChannel)
-    */
 
 	imgLast := image.NewRGBA(image.Rect(0, 0, runtimeConfig.LoResStreamParams.Width, runtimeConfig.LoResStreamParams.Height))
 	for msg := range frameChannel {

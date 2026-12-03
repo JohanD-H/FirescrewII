@@ -21,10 +21,15 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 1.23
+          go-version: 'stable'
       - name: Get official govulncheck
+        env:
+          GOTOOLCHAIN: local
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
         shell: bash
       - name: Run govulncheck
+        env:
+          GOTOOLCHAIN: local
         run: govulncheck -show verbose ./...
         shell: bash
+

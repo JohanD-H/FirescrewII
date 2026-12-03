@@ -1,6 +1,6 @@
 module github.com/8ff/firescrew
 
-go 1.27
+go 1.24
 
 require (
 	github.com/8ff/onnxruntime_go v0.0.0-20240904192313-7b5765bb9350

@@ -4,10 +4,6 @@
 
 <div align="center">
 
-[![](https://img.shields.io/static/v1?label=&message=Quick%20Start%20Demo&color=green)](#quick-start-demo)
-[![Docs](https://img.shields.io/badge/Docs-View-blue)](https://github.com/JohanD-H/firescrew-main.git/doc/index.html)
-
-
 <svg width="680" height="150" viewBox="0 0 680 150" xmlns="http://w3.org">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
