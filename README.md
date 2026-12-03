@@ -1,6 +1,12 @@
+![logo](media/logo.svg)
+
 # Firescrew
 
 <div align="center">
+
+[![](https://img.shields.io/static/v1?label=&message=Quick%20Start%20Demo&color=green)](#quick-start-demo)
+[![Docs](https://img.shields.io/badge/Docs-View-blue)](https://github.com/JohanD-H/firescrew-main.git/doc/index.html)
+
 
 <svg width="680" height="150" viewBox="0 0 680 150" xmlns="http://w3.org">
   <defs>
@@ -160,7 +166,6 @@ Full 50-iteration latency benchmarks (`640x640` input) across **YOLOv8**, **YOLO
 | | `events.scriptPath` | Local script receiving JSON on `stdin` (`.xx` auto-resolves to `.ps1` on Windows and `.sh` on Linux/macOS). |
 | | `events.mqtt` / `events.slack` | Optional MQTT broker (`host`, `port`, `user`, `password`, `topic`) and Slack webhook integration. |
 | | `notifications` | Optional Pushover alerts (`enablePushoverAlerts`, `pushoverAppToken`, `pushoverUserKey`) with snapshot/GIF attachments. |
-
 | **Telemetry & Purge** | `printDebug` | Minimum log level to display: `error`, `warning`, `event`, `notice`, `info`, or `debug` (default: `error`). |
 | | `statisticsInterval` | Interval in minutes for console statistics summaries and `inferencing_avg` telemetry events (default: `1`). |
 | | `statisticsScript` | Optional external script receiving periodic JSON metrics on `stdin` for CSV/database logging (`.xx` auto-resolves to `.ps1`/`.sh`). |
