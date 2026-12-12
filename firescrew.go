@@ -1368,13 +1368,14 @@ func (t *tailBuffer) String() string {
 	return t.buf.String()
 }
 
-func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
+func processRTSPFeed(ctx context.Context, rtspURL string, msgChannel chan<- FrameMsg) {
 	jpegStart := []byte{0xFF, 0xD8}
 	jpegEnd := []byte{0xFF, 0xD9}
 
 	var cmdArgs []string
 	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
 		cmdArgs = []string{
+			"-fflags", "+genpts+discardcorrupt",
 			"-rtsp_transport", "tcp",
 			"-timeout", "5000000", // 5-second socket timeout (microseconds)
 			"-analyzeduration", "1000000",
@@ -1385,6 +1386,7 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 	} else {
 		// Local file path simulation mode
 		cmdArgs = []string{
+			"-fflags", "+genpts+discardcorrupt",
 			"-re",
 			"-stream_loop", "-1",
 			"-i", rtspURL,
@@ -1397,6 +1399,7 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 	}
 
 	cmdArgs = append(cmdArgs,
+		"-an",
 		"-nostats",
 		"-loglevel", "warning",
 		"-hide_banner",
@@ -1408,16 +1411,19 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 		"-",
 	)
 
-	cmd := exec.Command("ffmpeg", cmdArgs...)
+    cmd := exec.CommandContext(ctx, "ffmpeg", cmdArgs...)
+	//cmd := exec.Command("ffmpeg", cmdArgs...)
 	stderrBuffer := &tailBuffer{maxBytes: 4096}
 	cmd.Stderr = stderrBuffer
 
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		msgChannel <- FrameMsg{Error: err.Error()}
-		return
-	}
-
+    pipe, err := cmd.StdoutPipe()
+    if err != nil {
+        if ctx.Err() == nil {
+            msgChannel <- FrameMsg{Error: err.Error()}
+        }
+        return
+    }
+    
 	if err := cmd.Start(); err != nil {
 		pipe.Close()
 		msgChannel <- FrameMsg{Error: err.Error()}
@@ -1476,29 +1482,35 @@ func processRTSPFeed(rtspURL string, msgChannel chan<- FrameMsg) {
 			}
 		}
 
-		if err != nil {
-			if err != io.EOF {
-				msgChannel <- FrameMsg{Error: "RTSP pipe read error: " + err.Error()}
-			}
-			break
-		}
+        if err != nil && ctx.Err() == nil {
+            if err != io.EOF {
+                msgChannel <- FrameMsg{Error: "RTSP pipe read error: " + err.Error()}
+            }
+            break
+        }
 	}
 
-	if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
-		msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
-	}
+	if ctx.Err() == nil {
+        if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
+            msgChannel <- FrameMsg{Error: "FFmpeg STDERR: " + stderrStr}
+        }
+    }
 }
 
-func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
+func recordRTSPStream(ctx context.Context, rtspURL string, controlChannel <-chan RecordMsg, prebufferDuration time.Duration) {
 	var cmdArgs []string
 	if strings.HasPrefix(strings.ToLower(rtspURL), "rtsp://") {
 		cmdArgs = []string{
+			"-fflags", "+genpts+discardcorrupt",
 			"-rtsp_transport", "tcp",
 			"-timeout", "5000000", // 5-second socket timeout (microseconds)
 			"-analyzeduration", "1000000",
 			"-probesize", "1000000",
 			"-i", rtspURL,
-			"-c", "copy",
+			"-an",
+			"-c:v", "copy",
+			"-avoid_negative_ts", "make_zero",
+			"-start_at_zero",
 			"-f", "mpegts",
 			"-nostats",
 			"-loglevel", "warning",
@@ -1507,10 +1519,13 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 		}
 	} else {
 		cmdArgs = []string{
+			"-fflags", "+genpts+discardcorrupt",
 			"-re",
 			"-stream_loop", "-1",
 			"-i", rtspURL,
-			"-c", "copy",
+			"-c:v", "copy",
+			"-avoid_negative_ts", "make_zero",
+			"-start_at_zero",
 			"-f", "mpegts",
 			"-nostats",
 			"-loglevel", "warning",
@@ -1519,19 +1534,23 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 		}
 	}
 
-	cmd := exec.Command("ffmpeg", cmdArgs...)
+	cmd := exec.CommandContext(ctx, "ffmpeg", cmdArgs...)
 	stderrBuffer := &tailBuffer{maxBytes: 4096}
 	cmd.Stderr = stderrBuffer
 
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		Log("error", fmt.Sprintf("Error creating HI-res pipe: %v", err))
+		if ctx.Err() == nil {
+			Log("error", fmt.Sprintf("Error creating HI-res pipe: %v", err))
+		}
 		return
 	}
 
 	if err := cmd.Start(); err != nil {
 		pipe.Close()
-		Log("error", fmt.Sprintf("Error starting HI-res ffmpeg: %v", err))
+		if ctx.Err() == nil {
+			Log("error", fmt.Sprintf("Error starting HI-res ffmpeg: %v", err))
+		}
 		return
 	}
 
@@ -1564,7 +1583,7 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 	buffer := make([]byte, 32*1024)
 
 	for {
-	// Drain any pending start/stop recording commands without slowing down pipe reads
+		// Drain any pending start/stop recording commands without slowing down pipe reads
 	drainControl:
 		for {
 			select {
@@ -1624,15 +1643,17 @@ func recordRTSPStream(rtspURL string, controlChannel <-chan RecordMsg, prebuffer
 		}
 
 		if err != nil {
-			if err != io.EOF {
+			if err != io.EOF && ctx.Err() == nil {
 				Log("error", fmt.Sprintf("HI-res RTSP pipe read error: %v", err))
 			}
 			break
 		}
 	}
 
-	if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
-		Log("error", fmt.Sprintf("HI-res FFmpeg STDERR: %s", stderrStr))
+	if ctx.Err() == nil {
+		if stderrStr := strings.TrimSpace(stderrBuffer.String()); stderrStr != "" {
+			Log("error", fmt.Sprintf("HI-res FFmpeg STDERR: %s", stderrStr))
+		}
 	}
 }
 
@@ -1650,17 +1671,24 @@ func recodeToMP4(inputFile string) (string, error) {
 	if globalConfig.Video.OnlyRemuxMp4 {
 		if runtimeConfig.CodecName == "hevc" {
 			cmd = exec.Command("ffmpeg", "-i", inputFile,
+				"-an",
 				"-c:v", "copy",
-				"-c:a", "aac",
 				"-tag:v", "hvc1",
 				"-movflags", "+faststart",
-				"-hls_segment_type", "fmp4",
 				outputFile)
 		} else {
-			cmd = exec.Command("ffmpeg", "-i", inputFile, "-c", "copy", outputFile)
+			cmd = exec.Command("ffmpeg", "-i", inputFile,
+				"-an",
+                "-c:v", "copy",
+				"-movflags", "+faststart",
+                outputFile)
 		}
 	} else {
-		cmd = exec.Command("ffmpeg", "-i", inputFile, "-c:v", "libx264", "-c:a", "aac", outputFile)
+		cmd = exec.Command("ffmpeg", "-i", inputFile, 
+			"-an",
+            "-c:v", "libx264", 
+			"-movflags", "+faststart",
+            outputFile)
 	}
 
 	// Capture the standard output and standard error
@@ -1824,7 +1852,7 @@ func initStreamParams() {
 	Log("info", "*****************************************************")
 }
 
-func initObjectDetector() func() {
+func initObjectDetector(ctx context.Context) func() {
 	if globalConfig.Motion.OnnxModel != "" {
 		var err error
 		runtimeConfig.ObjectPredictClient, err = ob.Init(ob.Config{
@@ -1853,7 +1881,7 @@ func initObjectDetector() func() {
 	}
 
 	if globalConfig.Motion.EmbeddedObjectScript != "" {
-		go startObjectDetector(globalConfig.Motion.EmbeddedObjectScript)
+		go startObjectDetector(ctx, globalConfig.Motion.EmbeddedObjectScript)
 
 		Log("info", fmt.Sprintf("Waiting for object detector to come up on %s", globalConfig.Motion.NetworkObjectDetectServer))
 		if !runtimeConfig.modelReady {
@@ -1885,6 +1913,42 @@ func initObjectDetector() func() {
 	return nil
 }
 
+
+func startRTSPWorkers(ctx context.Context, frameChannel chan FrameMsg) {
+	runtimeConfig.HiResControlChannel = make(chan RecordMsg, 10)
+	go func() {
+		for {
+			recordRTSPStream(
+				ctx,
+				globalConfig.HiResDeviceUrl,
+				runtimeConfig.HiResControlChannel,
+				time.Duration(globalConfig.Motion.PrebufferSeconds)*time.Second,
+			)
+			if ctx.Err() != nil {
+				return
+			}
+			time.Sleep(5 * time.Second)
+			Log("warning", "Restarting HI RTSP feed")
+			runtimeConfig.Statistics.RecordStreamRestart()
+		}
+	}()
+
+	go func() {
+		for {
+			processRTSPFeed(ctx, globalConfig.DeviceUrl, frameChannel)
+			if ctx.Err() != nil {
+				return
+			}
+			if runtimeConfig.MotionTriggered {
+				go endMotionEvent()
+			}
+			time.Sleep(5 * time.Second)
+			Log("warning", "Restarting LO RTSP feed")
+			runtimeConfig.Statistics.RecordStreamRestart()
+		}
+	}()
+}
+/*
 func startRTSPWorkers(frameChannel chan FrameMsg) {
 	runtimeConfig.HiResControlChannel = make(chan RecordMsg, 10)
 	go func() {
@@ -1912,6 +1976,7 @@ func startRTSPWorkers(frameChannel chan FrameMsg) {
 		}
 	}()
 }
+*/
 
 func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
     changedPixels := CountChangedPixels(rgba, imgLast, uint8(30))
@@ -2086,21 +2151,43 @@ func startStatsReporter(interval time.Duration) {
 				totAvg = totSnap.InferenceSumMs / float64(totSnap.InferenceCount)
 			}
 
-            intInf := fmt.Sprintf("(avg: %5.1fms, min: %5.1fms, max: %5.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
-            totInf := fmt.Sprintf("(avg: %5.1fms)", totAvg)
+            /*
+            intInf := fmt.Sprintf("(avg: %6.1fms, min: %6.1fms, max: %6.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
+            totInf := fmt.Sprintf("(avg: %6.1fms)", totAvg)
 
             Log("notice", fmt.Sprintf("\n"+
-               "Statistics: Up Time: %s, GO Routines: %6d\n"+
-	           "            Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n"+
-	           "    Totals: Frames Processed: %6d, Inference Count: %6d %-42s, Inference Warnings: %4d,\n\n"+
-               "            Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
-	           "    Totals: Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
-               "    Purged: Files:            %6d, Total Files:     %6d",
+               " Stats: Up Time: %s, GO Routines: %6d\n"+
+	           "         Frames Processed: %6d, Inference Count: %6d %-45s, Inference Warnings: %4d,\n"+
+	           " Totals: Frames Processed: %6d, Inference Count: %6d %-45s, Inference Warnings: %4d,\n\n"+
+               "         Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
+	           " Totals: Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
+               " Purged: Files:            %6d, Total Files:     %6d",
                uptime, runtime.NumGoroutine(),
                intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
                totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
                intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
                totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts,
+               intSnap.PurgedFiles,     totSnap.PurgedFiles,
+            ))
+            */
+
+            intInf := fmt.Sprintf("(avg: %6.1fms, min: %6.1fms, max: %6.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
+            totInf := fmt.Sprintf("(avg: %6.1fms)", totAvg)
+
+             // hh:mm:ss [NOTICE]
+            Log("notice", fmt.Sprintf("Performance data: Up Time: %s, GO Routines Invoked: %6d\n\n"+
+	           "          Frames: Processed: %6d, Inference data: Count: %6d %-45s, Warnings: %4d,\n"+
+	           "    Total Frames: Processed: %6d, Inference data: Count: %6d %-45s, Warnings: %4d,\n\n"+
+               "         Objects: Detected:  %6d, Motion Events:   %6d,\n"+
+	           "   Total Objects: Detected:  %6d, Motion Events:   %6d,\n\n"+
+               "          Stream: Restarts:  %6d, Total Restarts:  %6d,\n"+
+               "           Files: Purged:    %6d, Total Purged:    %6d\n",
+               uptime, runtime.NumGoroutine(),
+               intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
+               totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
+               intSnap.ObjectsDetected, intSnap.MotionEvents,
+               totSnap.ObjectsDetected, totSnap.MotionEvents,
+               intSnap.StreamRestarts,  totSnap.StreamRestarts,
                intSnap.PurgedFiles,     totSnap.PurgedFiles,
             ))
 
@@ -2165,7 +2252,10 @@ func main() {
 
 	runtimeConfig.MotionMutex = &sync.Mutex{}
 
-	if cleanupDetector := initObjectDetector(); cleanupDetector != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if cleanupDetector := initObjectDetector(ctx); cleanupDetector != nil {
 		defer cleanupDetector()
 	}
 
@@ -2187,12 +2277,28 @@ func main() {
 	startStatsReporter(time.Duration(runtimeConfig.StatisticsInterval) * time.Minute)
 	startStoragePurgeScheduler()
 
+	go func() {
+		<-ctx.Done()
+		Log("notice", "Shutdown signal received, stopping streams and cleaning up...")
+		if runtimeConfig.MotionTriggered {
+			endMotionEvent()
+		}
+		// Give background cleanup (like closing the .ts file) a moment before exit
+		time.Sleep(500 * time.Millisecond)
+		os.Exit(0)
+	}()
+
 	frameChannel := make(chan FrameMsg, 1)
-	startRTSPWorkers(frameChannel)
+	startRTSPWorkers(ctx, frameChannel)
 
 	imgLast := image.NewRGBA(image.Rect(0, 0, runtimeConfig.LoResStreamParams.Width, runtimeConfig.LoResStreamParams.Height))
-	for msg := range frameChannel {
-		imgLast = processFrame(msg, imgLast, ptime)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg := <-frameChannel:
+			imgLast = processFrame(msg, imgLast, ptime)
+		}
 	}
 }
 
@@ -2696,7 +2802,7 @@ func objectPredict(imgRaw image.Image) ([]Prediction, error) {
 	}
 }
 
-func startObjectDetector(scriptPath string) {
+func startObjectDetector(ctx context.Context, scriptPath string) {
 	restartCount := 0
 	pidFileName := filepath.Base(scriptPath) + ".pid"
 	pidFilePath := filepath.Join(os.TempDir(), pidFileName)
@@ -2747,6 +2853,10 @@ func startObjectDetector(scriptPath string) {
 	}
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+
 		if restartCount > 3 {
 			Log("error", "Embedded python script failed 3 times, giving up")
 			os.Exit(1)
@@ -2754,20 +2864,18 @@ func startObjectDetector(scriptPath string) {
 
 		// Determine device backend and GPU ID from Motion config
 		deviceBackend := "cpu"
-		deviceID := 0
-
-		deviceID = int(globalConfig.Motion.OnnxGPUDeviceID)
+		deviceID := int(globalConfig.Motion.OnnxGPUDeviceID)
 		if globalConfig.Motion.OnnxEnableCuda {
-            deviceBackend = "cuda"
-        } else if globalConfig.Motion.OnnxEnableDirectML {
-            deviceBackend = "dml"
-        } else if globalConfig.Motion.OnnxEnableOpenVINO {
-            deviceBackend = "openvino"
-        } else if globalConfig.Motion.OnnxEnableWebGPU {
-            deviceBackend = "webgpu"
-        } else if globalConfig.Motion.OnnxEnableCoreMl {
-            deviceBackend = "mps"
-        }
+			deviceBackend = "cuda"
+		} else if globalConfig.Motion.OnnxEnableDirectML {
+			deviceBackend = "dml"
+		} else if globalConfig.Motion.OnnxEnableOpenVINO {
+			deviceBackend = "openvino"
+		} else if globalConfig.Motion.OnnxEnableWebGPU {
+			deviceBackend = "webgpu"
+		} else if globalConfig.Motion.OnnxEnableCoreMl {
+			deviceBackend = "mps"
+		}
 
 		listenHost, listenPort, err := net.SplitHostPort(globalConfig.Motion.NetworkObjectDetectServer)
 		if err != nil || listenPort == "" {
@@ -2793,11 +2901,13 @@ func startObjectDetector(scriptPath string) {
 		)
 
 		Log("info", fmt.Sprintf("Launching Python detector: %s %s", interpreterArgs[0], strings.Join(cmdArgs, " ")))
-		cmd := exec.Command(interpreterArgs[0], cmdArgs...)
+		cmd := exec.CommandContext(ctx, interpreterArgs[0], cmdArgs...)
 
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
-			Log("error", fmt.Sprintf("Error creating StdoutPipe for Cmd: %v", err))
+			if ctx.Err() == nil {
+				Log("error", fmt.Sprintf("Error creating StdoutPipe for Cmd: %v", err))
+			}
 			restartCount++
 			time.Sleep(2 * time.Second)
 			continue
@@ -2805,15 +2915,18 @@ func startObjectDetector(scriptPath string) {
 
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			Log("error", fmt.Sprintf("Error creating StderrPipe for Cmd: %v", err))
+			if ctx.Err() == nil {
+				Log("error", fmt.Sprintf("Error creating StderrPipe for Cmd: %v", err))
+			}
 			restartCount++
 			time.Sleep(2 * time.Second)
 			continue
 		}
 
-		err = cmd.Start()
-		if err != nil {
-			Log("error", fmt.Sprintf("Error starting Cmd (%s): %v", interpreterArgs[0], err))
+		if err := cmd.Start(); err != nil {
+			if ctx.Err() == nil {
+				Log("error", fmt.Sprintf("Error starting Cmd (%s): %v", interpreterArgs[0], err))
+			}
 			restartCount++
 			time.Sleep(2 * time.Second)
 			continue
@@ -2831,28 +2944,21 @@ func startObjectDetector(scriptPath string) {
 		go readOutput(stdout, "info")
 		go readOutput(stderr, "error")
 
-		// Create a channel to catch signals to the process
-		c := make(chan os.Signal, 1)
-		signal.Notify(c, os.Interrupt, syscall.SIGTERM)
-		go func() {
-			<-c
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			_ = os.Remove(pidFilePath)
-			os.Exit(1)
-		}()
-
 		runtimeConfig.modelReady = true
 
 		err = cmd.Wait()
+		_ = os.Remove(pidFilePath)
+
+		if ctx.Err() != nil {
+			return
+		}
+
 		if err != nil {
 			Log("error", fmt.Sprintf("Embedded python script exited with error: %v", err))
 		} else {
 			Log("info", "Embedded python script exited, restarting...")
 		}
 
-		_ = os.Remove(pidFilePath)
 		time.Sleep(2 * time.Second)
 		restartCount++
 	}
@@ -3059,11 +3165,12 @@ func endMotionEvent() {
 			meta.RecodedToMp4 = true
 			tsPath := filepath.Join(globalConfig.Video.HiResPath, meta.VideoFile)
 
-			_, err := recodeToMP4(tsPath)
+			mp4Path, err := recodeToMP4(tsPath)
 			if err != nil {
 				Log("error", fmt.Sprintf("Error recoding ts file to mp4: %v", err))
 			} else {
 				_ = os.Remove(tsPath)
+				meta.VideoFile = filepath.Base(mp4Path) // Ensures meta JSON & events point to .mp4
 			}
 		}
 

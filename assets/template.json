@@ -185,8 +185,9 @@
     "_comment": "0,0,0,0 is the Top-Left corner.",
     "_comment": "480,480,640,640 is the Bottom-Right corner.",
     "_note": "The webcam (port 8040) uses the LowRes camera.",
-    "_important": "When specifying ignore area classes, and when classes but one another, then make sure those classes overlap 8-10 pixes!",
-    "_important": "Using a 8-10 pixelp makes these classes much better ignore!",
+    "_important": "When specifying ignore area classes, and when classes butt one another, then make sure those classes overlap!",
+    "_important": "In fact CPU use wise there is no difference is one box mostyly overlaps an other box, but detection wise it is easier to ignore,",
+    "_important": "so go ahead and have the overlap as much as is possible! This make ignoring more reliable!"
     "ignoreAreasClasses": [
         {"class": ["template"], "name": "<box name>", "coordinates": "0,0,0,0"}
     ],
