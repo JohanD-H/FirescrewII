@@ -28,5 +28,6 @@ demoStream/samples/test*
 *.txt
 *.tar
 *.zip
+*.7z
 firescrew
 Thumbs.db

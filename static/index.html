@@ -12,17 +12,357 @@
 </head>
 
 <body>
-    <input id="promptInput" type="text" placeholder="Enter your prompt" value="today">
+    <div class="top-bar">
+        <input id="promptInput" type="text" placeholder="Enter your prompt" value="today">
+        <button id="openSettingsBtn" class="icon-btn" title="Configure Firescrew">
+            <i class="fas fa-cog"></i>
+        </button>
+    </div>
+
     <div id="imageGrid" class="image-grid"></div>
-    <!-- The Modal -->
+
+    <!-- Video / Snapshot Modal -->
     <div id="myModal" class="modal">
-        <!-- Modal content -->
         <div class="modal-content">
             <span class="close">&times;</span>
             <div id="eventInfo"></div>
             <video id="videoPlayer" controls></video>
         </div>
     </div>
+
+    <!-- Configuration Modal -->
+    <div id="configModal" class="modal">
+        <div class="modal-content config-modal-content">
+            <div class="config-header">
+                <h2><i class="fas fa-sliders-h"></i> Firescrew Configuration</h2>
+                <div class="config-header-actions">
+                    <span id="configStatusMsg" class="config-status"></span>
+                    <button id="restartServerBtn" class="btn btn-warning" style="display:none;">
+                        <i class="fas fa-sync-alt"></i> Restart Server
+                    </button>
+                    <button id="saveConfigBtn" class="btn btn-primary">
+                        <i class="fas fa-save"></i> Save Changes
+                    </button>
+                    <span id="closeConfigBtn" class="close-inline">&times;</span>
+                </div>
+            </div>
+
+            <div class="config-tabs">
+                <button class="tab-btn active" data-tab="tab-streams"><i class="fas fa-video"></i> Camera & Streams</button>
+                <button class="tab-btn" data-tab="tab-motion"><i class="fas fa-running"></i> Motion & AI</button>
+                <button class="tab-btn" data-tab="tab-zones"><i class="fas fa-draw-polygon"></i> Ignore Zones</button>
+                <button class="tab-btn" data-tab="tab-purge"><i class="fas fa-trash-alt"></i> Storage & Purge</button>
+                <button class="tab-btn" data-tab="tab-alerts"><i class="fas fa-bell"></i> Alerts & Events</button>
+                <button class="tab-btn" data-tab="tab-raw"><i class="fas fa-code"></i> Raw JSON</button>
+                <button class="tab-btn" data-tab="tab-logs"><i class="fas fa-terminal"></i> Logs</button>
+            </div>
+
+            <div id="configBody" class="config-body">
+                <!-- TAB 1: Camera & Streams -->
+                <div id="tab-streams" class="tab-pane active">
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label>Camera Name</label>
+                            <input type="text" data-path="cameraName" placeholder="Driveway">
+                            <small>Identifier attached to alerts, metadata, and search queries.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Log Level (printDebug)</label>
+                            <select data-path="printDebug">
+                                <option value="error">error (Minimal)</option>
+                                <option value="warning">warning</option>
+                                <option value="event">event</option>
+                                <option value="notice">notice</option>
+                                <option value="info">info (Standard)</option>
+                                <option value="debug">debug (Verbose)</option>
+                            </select>
+                            <small>Hot-reloads immediately without restarting.</small>
+                        </div>
+                        <div class="form-group full-width">
+                            <label>Low-Res RTSP Stream URL (deviceUrl)</label>
+                            <input type="text" data-path="deviceUrl" placeholder="rtsp://user:pass@192.168.1.x/stream1">
+                            <small>Used for continuous motion detection and AI object inference.</small>
+                        </div>
+                        <div class="form-group full-width">
+                            <label>High-Res RTSP Stream URL (hiResDeviceUrl)</label>
+                            <input type="text" data-path="hiResDeviceUrl" placeholder="rtsp://user:pass@192.168.1.x/stream0">
+                            <small>Recorded directly (copied without re-encoding) when motion triggers.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Lo-Res Bypass (W / H / FPS)</label>
+                            <div class="triple-input">
+                                <input type="number" data-path="loStreamParamBypass.width" placeholder="Width (0=auto)">
+                                <input type="number" data-path="loStreamParamBypass.height" placeholder="Height (0=auto)">
+                                <input type="number" step="0.1" data-path="loStreamParamBypass.fps" placeholder="FPS (0=auto)">
+                            </div>
+                            <small>Leave at 0 to auto-detect via ffprobe.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Hi-Res Bypass (W / H / FPS)</label>
+                            <div class="triple-input">
+                                <input type="number" data-path="hiStreamParamBypass.width" placeholder="Width (0=auto)">
+                                <input type="number" data-path="hiStreamParamBypass.height" placeholder="Height (0=auto)">
+                                <input type="number" step="0.1" data-path="hiStreamParamBypass.fps" placeholder="FPS (0=auto)">
+                            </div>
+                            <small>Leave at 0 to auto-detect via ffprobe.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Lo-Res Frame Divisor</label>
+                            <input type="number" min="1" data-path="video.loStreamFrameDivisor">
+                            <small>FFmpeg keeps every Nth frame (2 = halves CPU decode load).</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Statistics Interval (Minutes)</label>
+                            <input type="number" min="1" data-path="statisticsInterval">
+                            <small>How often performance stats are logged and emitted.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Recordings Folder (hiResPath)</label>
+                            <input type="text" data-path="video.hiResPath" placeholder="./rec/hi">
+                        </div>
+                        <div class="form-group">
+                            <label>WebUI Listen Address</label>
+                            <input type="text" data-path="video.webUIAddr" placeholder=":8080">
+                        </div>
+                        <div class="form-group">
+                            <label>Live MJPEG Output Address</label>
+                            <input type="text" data-path="outputStreamAddr" placeholder=":8040">
+                        </div>
+                        <div class="form-group checkbox-stack">
+                            <label><input type="checkbox" data-path="enableOutputStream"> Enable Live MJPEG Stream</label>
+                            <label><input type="checkbox" data-path="video.recodeTsToMp4"> Convert .ts clips to .mp4 after event</label>
+                            <label><input type="checkbox" data-path="video.onlyRemuxMp4"> Fast Remux Only (No CPU re-encode)</label>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: Motion & AI -->
+                <div id="tab-motion" class="tab-pane">
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label>ONNX Model Name</label>
+                            <input type="text" data-path="motion.onnxModel" placeholder="yolo26s">
+                            <small>e.g., yolo26n, yolo26s, yolov8n (leave blank if using Python script).</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Models Directory</label>
+                            <input type="text" data-path="motion.onnxModelsDir" placeholder="./Models/models.v26">
+                        </div>
+                        <div class="form-group">
+                            <label>Run AI Every Nth Frame</label>
+                            <input type="number" min="1" data-path="motion.everyNthFrame">
+                            <small>Hot-reloads immediately. Higher values save CPU/GPU.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Min Confidence Threshold (0.0 - 1.0)</label>
+                            <input type="number" step="0.01" min="0.1" max="1.0" data-path="motion.confidenceMinThreshold">
+                            <small>Recommended: 0.55 – 0.75. Hot-reloads immediately.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Pixel Motion Area Threshold</label>
+                            <input type="number" step="1" min="0" data-path="pixelMotionAreaThreshold">
+                            <small>Changed pixels required to wake AI (0 = always run, 300 = ignore swaying leaves).</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Object Center Movement Threshold (px)</label>
+                            <input type="number" step="1" min="0" data-path="objectCenterMovementThreshold">
+                            <small>Minimum pixel shift so parked cars don't re-trigger alerts.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Min Object Bounding Box Area (px&sup2;)</label>
+                            <input type="number" step="10" min="0" data-path="objectAreaThreshold">
+                            <small>Ignores tiny distant detections (e.g., 40x50px = 2000).</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Prebuffer / Event Gap (Seconds)</label>
+                            <div class="double-input">
+                                <input type="number" min="0" data-path="motion.prebufferSeconds" placeholder="Prebuffer (5)">
+                                <input type="number" min="1" data-path="motion.eventGap" placeholder="Event Gap (15)">
+                            </div>
+                            <small>Left: seconds saved before motion. Right: cooldown before ending clip.</small>
+                        </div>
+                        <div class="form-group full-width">
+                            <label>Hardware Acceleration &amp; Device ID</label>
+                            <div class="hw-row">
+                                <label><input type="checkbox" data-path="motion.onnxEnableCuda"> CUDA (Nvidia)</label>
+                                <label><input type="checkbox" data-path="motion.onnxEnableDirectML"> DirectML (Win)</label>
+                                <label><input type="checkbox" data-path="motion.onnxEnableOpenVINO"> OpenVINO (Intel)</label>
+                                <label><input type="checkbox" data-path="motion.onnxEnableCoreMl"> CoreML (Mac)</label>
+                                <label><input type="checkbox" data-path="motion.onnxEnableWebGPU"> WebGPU</label>
+                                <input type="number" min="-2" data-path="motion.onnxGPUDeviceID" style="width: 90px;" title="GPU Device ID (-1 = AUTO)">
+                            </div>
+                        </div>
+                        <div class="form-group full-width">
+                            <label>Target Detection Classes (Click to toggle)</label>
+                            <div id="classPickerContainer" class="class-picker"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: Visual Ignore Zones -->
+                <div id="tab-zones" class="tab-pane">
+                    <div class="zone-toolbar">
+                        <button type="button" id="refreshSnapshotBtn" class="btn btn-secondary">
+                            <i class="fas fa-sync"></i> Refresh Live Frame
+                        </button>
+                        <button type="button" id="clearZonesBtn" class="btn btn-danger">
+                            <i class="fas fa-trash"></i> Clear All Zones
+                        </button>
+                        <label style="margin-left:10px;">
+                            <input type="checkbox" data-path="streamDrawIgnoredAreas"> Draw Ignore Boxes on Live Stream (:8040)
+                        </label>
+                        <span id="canvasResolutionBadge" class="badge">Resolution: --</span>
+                    </div>
+                    <p class="zone-hint">
+                        Click and drag on the camera image below to draw an ignore box. Click a box in the list to highlight, edit class filters, or delete it. Hot-reloads immediately on save.
+                    </p>
+                    <div class="zone-workspace">
+                        <div class="canvas-wrapper">
+                            <canvas id="zoneCanvas" width="640" height="480"></canvas>
+                        </div>
+                        <div class="zone-sidebar">
+                            <h4>Configured Ignore Zones (<span id="zoneCount">0</span>)</h4>
+                            <div id="zoneList"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 4: Storage & Purge -->
+                <div id="tab-purge" class="tab-pane">
+                    <div class="form-grid">
+                        <div class="form-group full-width">
+                            <label><input type="checkbox" data-path="purge.isActive"> Enable Automatic Storage Cleanup</label>
+                        </div>
+                        <div class="form-group">
+                            <label>Repeat Schedule</label>
+                            <select data-path="purge.repeatEvery">
+                                <option value="day">Daily</option>
+                                <option value="week">Weekly</option>
+                                <option value="month">Monthly</option>
+                                <option value="year">Yearly</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Day of Week (for Weekly)</label>
+                            <select data-path="purge.purgeDay">
+                                <option value="sunday">Sunday</option>
+                                <option value="monday">Monday</option>
+                                <option value="tuesday">Tuesday</option>
+                                <option value="wednesday">Wednesday</option>
+                                <option value="thursday">Thursday</option>
+                                <option value="friday">Friday</option>
+                                <option value="saturday">Saturday</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label>Run Time (24h HH:MM)</label>
+                            <input type="text" data-path="purge.repeatTime" placeholder="00:15">
+                        </div>
+                        <div class="form-group">
+                            <label>Retention Period (Days)</label>
+                            <input type="number" min="1" data-path="purge.retentionDays">
+                            <small>Files older than this will be deleted.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>Target Folder (Optional)</label>
+                            <input type="text" data-path="purge.targetFolder" placeholder="Defaults to video.hiResPath">
+                        </div>
+                        <div class="form-group">
+                            <label>External Purge Script (Optional)</label>
+                            <input type="text" data-path="purge.purgeRoutine" placeholder="./Scripts/Purge_Routine.xx">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 5: Alerts & Events -->
+                <div id="tab-alerts" class="tab-pane">
+                    <div class="form-grid">
+                        <div class="form-group full-width">
+                            <label>Webhook URL (e.g., Home Assistant)</label>
+                            <input type="text" data-path="events.webhookUrl" placeholder="http://homeassistant.local...">
+                        </div>
+                        <div class="form-group full-width">
+                            <label>Slack Webhook URL</label>
+                            <input type="text" data-path="events.slack.url" placeholder="https://slack.com...">
+                        </div>
+                        <div class="form-group full-width">
+                            <label>Event Handler Script Path</label>
+                            <input type="text" data-path="events.scriptPath" placeholder="./Scripts/eventHandler.xx">
+                            <small>Use .xx to auto-select .ps1 on Windows or .sh on Linux/macOS.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>MQTT Broker Host</label>
+                            <input type="text" data-path="events.mqtt.host" placeholder="192.168.1.10">
+                        </div>
+                        <div class="form-group">
+                            <label>MQTT Port &amp; Topic</label>
+                            <div class="double-input">
+                                <input type="number" data-path="events.mqtt.port" placeholder="1883">
+                                <input type="text" data-path="events.mqtt.topic" placeholder="firescrew">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label>MQTT Username</label>
+                            <input type="text" data-path="events.mqtt.user">
+                        </div>
+                        <div class="form-group">
+                            <label>MQTT Password</label>
+                            <input type="password" data-path="events.mqtt.pass">
+                        </div>
+                        <div class="form-group full-width">
+                            <label><input type="checkbox" data-path="notifications.enablePushoverAlerts"> Enable Pushover Mobile Alerts (with Snapshot &amp; GIF)</label>
+                        </div>
+                        <div class="form-group">
+                            <label>Pushover App Token</label>
+                            <input type="password" data-path="notifications.pushoverAppToken">
+                        </div>
+                        <div class="form-group">
+                            <label>Pushover User Key</label>
+                            <input type="password" data-path="notifications.pushoverUserKey">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 6: Raw JSON -->
+                <div id="tab-raw" class="tab-pane">
+                    <textarea id="rawJsonEditor" spellcheck="false"></textarea>
+                </div>
+                
+                <!-- TAB 7: Live Console Logs -->
+                <div id="tab-logs" class="tab-pane">
+                    <div class="log-toolbar">
+                        <button type="button" id="refreshLogsBtn" class="btn btn-secondary">
+                            <i class="fas fa-sync"></i> Refresh
+                        </button>
+                        <button type="button" id="downloadLogsBtn" class="btn btn-secondary">
+                            <i class="fas fa-download"></i> Download .log
+                        </button>
+                        <button type="button" id="clearLogsBtn" class="btn btn-danger">
+                            <i class="fas fa-trash"></i> Clear
+                        </button>
+                        <label class="log-toggle">
+                            <input type="checkbox" id="logAutoUpdateChk" checked> Auto-Update (2s)
+                        </label>
+                        <label class="log-toggle">
+                            <input type="checkbox" id="logAutoScrollChk" checked> Auto-Scroll to Bottom
+                        </label>
+                        <select id="logLevelFilter" class="log-filter-select" title="Filter displayed log levels">
+                            <option value="ALL">All Levels</option>
+                            <option value="ERROR">ERROR</option>
+                            <option value="WARNING">WARNING</option>
+                            <option value="EVENT">EVENT</option>
+                            <option value="NOTICE">NOTICE</option>
+                            <option value="INFO">INFO</option>
+                            <option value="DEBUG">DEBUG</option>
+                        </select>
+                    </div>
+                    <div id="logViewer" class="log-viewer"></div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
     <script src="./static/main.js"></script>
     <script src="https://jsdelivr.net"></script>
 </body>

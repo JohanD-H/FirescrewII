@@ -180,7 +180,7 @@ type Config struct {
 			Host                  string            `json:"host"`
 			Port                  int               `json:"port"`
 			User                  string            `json:"user"`
-			Pass                  string            `json:"pass"`
+			Pass                  string            `json:"password"`
 			Topic                 string            `json:"topic"`
 		}
 		Slack struct {
@@ -355,6 +355,9 @@ type RecordMsg struct {
 	Record   bool
 	Filename string
 }
+
+var latestRawFrameMu sync.RWMutex
+var latestRawFrameJPEG []byte
 
 func (l *LogLevel) UnmarshalJSON(data []byte) error {
 	// Check for legacy boolean values first
@@ -1244,6 +1247,8 @@ func Log(level, msg string) {
 	}
 
 	timestamp := time.Now().Format("15:04:05")
+	firescrewServe.AppendLog(timestamp, level, msg)
+
 	switch strings.ToLower(level) {
 	case "info":
 		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", timestamp, msg)
@@ -1748,7 +1753,10 @@ func handleCLIFlags() bool {
 		}
 
 		webUIDir := ""
-		if len(os.Args) >= 5 {
+
+        if len(os.Args) >= 5 {
+            firescrewServe.SetConfigPath(os.Args[4])
+            firescrewServe.RestartProcessFunc = restartSelf
 			if data, err := os.ReadFile(os.Args[4]); err == nil {
 				var partial struct {
 					PrintDebug LogLevel `json:"printDebug"`
@@ -1776,7 +1784,7 @@ func handleCLIFlags() bool {
 	case "-update", "--update", "update":
 		osRelease := runtime.GOOS
 		arch := runtime.GOARCH
-		updateURL := fmt.Sprintf("https://github.com", osRelease, arch)
+		updateURL := fmt.Sprintf("https://github.com/JohanD-H/FirescrewII/releases/download/latest/firescrew.%s.%s", osRelease, arch)
 
 		if err := tuna.SelfUpdate(updateURL); err != nil {
 			fmt.Println(err)
@@ -2079,6 +2087,13 @@ func processFrame(msg FrameMsg, imgLast *image.RGBA, ptime *prettyTimer.TimingSt
 		draw.Draw(rgba, rgba.Bounds(), msg.Frame, msg.Frame.Bounds().Min, draw.Src)
 	}
 
+    var rawBuf bytes.Buffer
+    if err := jpeg.Encode(&rawBuf, rgba, &jpeg.Options{Quality: 85}); err == nil {
+	   latestRawFrameMu.Lock()
+	   latestRawFrameJPEG = rawBuf.Bytes()
+	   latestRawFrameMu.Unlock()
+    }
+
 	handleMotion(msg.Frame, rgba, imgLast)
 
 	if globalConfig.EnableOutputStream {
@@ -2264,6 +2279,20 @@ func main() {
 		Log("debug", "Start Webcam Stream.....")
 		go startWebcamStream(stream)
 	}
+
+    firescrewServe.SetConfigPath(os.Args[1])
+    firescrewServe.ReloadConfigFunc = reloadConfigFromDisk
+    firescrewServe.RestartProcessFunc = restartSelf
+    firescrewServe.GetLiveSnapshotFunc = func() ([]byte, error) {
+        latestRawFrameMu.RLock()
+        defer latestRawFrameMu.RUnlock()
+        if len(latestRawFrameJPEG) == 0 {
+            return nil, errors.New("no frame captured yet")
+        }
+        cp := make([]byte, len(latestRawFrameJPEG))
+        copy(cp, latestRawFrameJPEG)
+        return cp, nil
+    }
 
 	if globalConfig.Video.EnableWebUI {
 		firescrewServe.LogFunc = Log
@@ -3340,5 +3369,101 @@ func sendPushoverNotificationGif(userKey string, appToken string, msg string, gi
 		return fmt.Errorf("Non-OK HTTP status: %s", resp.Status)
 	}
 
+	return nil
+}
+
+func reloadConfigFromDisk(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+
+	var newCfg Config
+	if err := json.Unmarshal(data, &newCfg); err != nil {
+		return false, err
+	}
+
+	// Parse ignore area coordinate strings into Top, Bottom, Left, Right
+	for i, area := range newCfg.IgnoreAreasClasses {
+		if newCfg.IgnoreAreasClasses[i].Name == "" {
+			newCfg.IgnoreAreasClasses[i].Name = fmt.Sprintf("B%d", i+1)
+		}
+		coords := strings.Split(area.Coordinates, ",")
+		if len(coords) != 4 {
+			return false, fmt.Errorf("ignore area '%s' must have 4 comma-separated coordinates", newCfg.IgnoreAreasClasses[i].Name)
+		}
+		top, err1 := strconv.Atoi(strings.TrimSpace(coords[0]))
+		bottom, err2 := strconv.Atoi(strings.TrimSpace(coords[1]))
+		left, err3 := strconv.Atoi(strings.TrimSpace(coords[2]))
+		right, err4 := strconv.Atoi(strings.TrimSpace(coords[3]))
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+			return false, fmt.Errorf("invalid integer coordinates in ignore area '%s'", newCfg.IgnoreAreasClasses[i].Name)
+		}
+		newCfg.IgnoreAreasClasses[i].Top = top
+		newCfg.IgnoreAreasClasses[i].Bottom = bottom
+		newCfg.IgnoreAreasClasses[i].Left = left
+		newCfg.IgnoreAreasClasses[i].Right = right
+	}
+
+	// Detect changes that require a full process restart (streams, ports, AI engine, schedulers)
+	oldCfg := globalConfig
+	restartRequired := oldCfg.DeviceUrl != newCfg.DeviceUrl ||
+		oldCfg.HiResDeviceUrl != newCfg.HiResDeviceUrl ||
+		oldCfg.LoStreamParamBypass != newCfg.LoStreamParamBypass ||
+		oldCfg.HiStreamParamBypass != newCfg.HiStreamParamBypass ||
+		oldCfg.EnableOutputStream != newCfg.EnableOutputStream ||
+		oldCfg.OutputStreamAddr != newCfg.OutputStreamAddr ||
+		oldCfg.Video.WebUIAddr != newCfg.Video.WebUIAddr ||
+		oldCfg.Video.WebUIDir != newCfg.Video.WebUIDir ||
+		oldCfg.Video.LoStreamFrameDivisor != newCfg.Video.LoStreamFrameDivisor ||
+		oldCfg.Motion.OnnxModel != newCfg.Motion.OnnxModel ||
+		oldCfg.Motion.OnnxModelsDir != newCfg.Motion.OnnxModelsDir ||
+		oldCfg.Motion.OnnxLibDir != newCfg.Motion.OnnxLibDir ||
+		oldCfg.Motion.OnnxEnableCuda != newCfg.Motion.OnnxEnableCuda ||
+		oldCfg.Motion.OnnxEnableDirectML != newCfg.Motion.OnnxEnableDirectML ||
+		oldCfg.Motion.OnnxEnableOpenVINO != newCfg.Motion.OnnxEnableOpenVINO ||
+		oldCfg.Motion.OnnxEnableWebGPU != newCfg.Motion.OnnxEnableWebGPU ||
+		oldCfg.Motion.OnnxEnableCoreMl != newCfg.Motion.OnnxEnableCoreMl ||
+		oldCfg.Motion.OnnxGPUDeviceID != newCfg.Motion.OnnxGPUDeviceID ||
+		oldCfg.Motion.EmbeddedObjectScript != newCfg.Motion.EmbeddedObjectScript ||
+		oldCfg.Motion.NetworkObjectDetectServer != newCfg.Motion.NetworkObjectDetectServer ||
+		oldCfg.StatisticsInterval != newCfg.StatisticsInterval
+
+	// Hot-apply runtime-safe settings immediately
+	if newCfg.Motion.EveryNthFrame > 0 {
+		runtimeConfig.EveryNthFrame = int(newCfg.Motion.EveryNthFrame)
+	}
+	if newCfg.Motion.EventGap <= 0 {
+		newCfg.Motion.EventGap = 5
+	}
+	if newCfg.PrintDebug == "" {
+		newCfg.PrintDebug = "error"
+	}
+
+	globalConfig = newCfg
+	firescrewServe.SetLogLevel(string(newCfg.PrintDebug))
+	Log("notice", fmt.Sprintf("Configuration hot-reloaded from %s (restartRequired=%t)", path, restartRequired))
+	return restartRequired, nil
+}
+
+func restartSelf() error {
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	Log("notice", "Restarting Firescrew process...")
+	if runtimeConfig.MotionTriggered {
+		endMotionEvent()
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	cmd := exec.Command(exePath, os.Args[1:]...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	os.Exit(0)
 	return nil
 }

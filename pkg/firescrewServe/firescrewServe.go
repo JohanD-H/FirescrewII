@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+    "sync"
 	"time"
 
 	"github.com/tj/go-naturaldate"
@@ -71,6 +72,191 @@ var logLevels = map[string]int{
 	"debug":   6,
 }
 
+var configFilePath string
+
+// Callbacks wired up by main.go
+var GetLiveSnapshotFunc func() ([]byte, error)
+var ReloadConfigFunc func(path string) (restartRequired bool, err error)
+var RestartProcessFunc func() error
+
+type LogEntry struct {
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+var (
+	logBufferMu  sync.RWMutex
+	logBuffer    []LogEntry
+	maxLogBuffer = 1000
+)
+
+// AppendLog stores a log entry in the in-memory ring buffer for the WebUI
+func AppendLog(timestamp, level, msg string) {
+	logBufferMu.Lock()
+	defer logBufferMu.Unlock()
+
+	logBuffer = append(logBuffer, LogEntry{
+		Timestamp: timestamp,
+		Level:     strings.ToUpper(level),
+		Message:   msg,
+	})
+
+	if len(logBuffer) > maxLogBuffer {
+		// Trim oldest entries to stay capped at maxLogBuffer
+		logBuffer = logBuffer[len(logBuffer)-maxLogBuffer:]
+	}
+}
+
+// SetConfigPath lets main.go register the active JSON config path
+func SetConfigPath(path string) {
+	configFilePath = path
+}
+
+// GET /api/config -> returns raw config JSON
+// POST /api/config -> validates JSON, backs up old file, writes formatted JSON, and hot-reloads
+func configHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if configFilePath == "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": false,
+			"error":   "No configuration file path was provided to the WebUI server.",
+		})
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		data, err := os.ReadFile(configFilePath)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		// Return raw JSON directly so all fields map cleanly to the UI
+		w.Write(data)
+
+	case http.MethodPost:
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+
+		// Validate & pretty-print the JSON
+		var parsed any
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "Invalid JSON: " + err.Error()})
+			return
+		}
+
+		prettyJSON, err := json.MarshalIndent(parsed, "", "  ")
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+
+		// Create a backup before overwriting
+		if existing, err := os.ReadFile(configFilePath); err == nil {
+			_ = os.WriteFile(configFilePath+".bak", existing, 0644)
+		}
+
+		if err := os.WriteFile(configFilePath, prettyJSON, 0644); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+
+		restartRequired := false
+		if ReloadConfigFunc != nil {
+			var reloadErr error
+			restartRequired, reloadErr = ReloadConfigFunc(configFilePath)
+			if reloadErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]any{
+					"success": false,
+					"error":   "Saved to disk, but validation/reload failed: " + reloadErr.Error(),
+				})
+				return
+			}
+		}
+
+		json.NewEncoder(w).Encode(map[string]any{
+			"success":         true,
+			"restartRequired": restartRequired,
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// GET /api/snapshot -> returns latest live Lo-Res frame (or falls back to latest saved snapshot)
+func snapshotHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	if GetLiveSnapshotFunc != nil {
+		if jpegBytes, err := GetLiveSnapshotFunc(); err == nil && len(jpegBytes) > 0 {
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write(jpegBytes)
+			return
+		}
+	}
+
+	// Fallback (for -s standalone server mode): grab newest snap_*.jpg from mediaPath
+	entries, err := os.ReadDir(mediaPath)
+	if err == nil {
+		var newestName string
+		var newestTime time.Time
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasPrefix(entry.Name(), "snap_") && strings.HasSuffix(entry.Name(), ".jpg") {
+				if info, err := entry.Info(); err == nil && info.ModTime().After(newestTime) {
+					newestTime = info.ModTime()
+					newestName = entry.Name()
+				}
+			}
+		}
+		if newestName != "" {
+			http.ServeFile(w, r, filepath.Join(mediaPath, newestName))
+			return
+		}
+	}
+
+	http.Error(w, "No live frame or snapshot available", http.StatusNotFound)
+}
+
+// POST /api/restart -> triggers clean process restart
+func restartHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if RestartProcessFunc == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": false,
+			"error":   "Process restart is not available in this mode.",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]any{"success": true})
+
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		if err := RestartProcessFunc(); err != nil {
+			Log("error", fmt.Sprintf("Failed to restart process: %v", err))
+		}
+	}()
+}
+
 func SetLogLevel(level string) {
 	normalized := strings.ToLower(strings.TrimSpace(level))
 	if _, ok := logLevels[normalized]; ok {
@@ -95,6 +281,8 @@ func Log(level, msg string) {
 	}
 
 	timestamp := time.Now().Format("15:04:05")
+	AppendLog(timestamp, level, msg)
+    
 	switch strings.ToLower(level) {
 	case "info":
 		fmt.Printf("\x1b[32m%s [INFO] %s\x1b[0m\n", timestamp, msg)
@@ -110,6 +298,46 @@ func Log(level, msg string) {
 		fmt.Printf("\x1b[36m%s [DEBUG] %s\x1b[0m\n", timestamp, msg)
 	default:
 		fmt.Printf("%s [UNKNOWN] %s\n", timestamp, msg)
+	}
+}
+
+func logsHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		logBufferMu.RLock()
+		snapshot := make([]LogEntry, len(logBuffer))
+		copy(snapshot, logBuffer)
+		logBufferMu.RUnlock()
+
+		// Support plain-text file download (?download=1)
+		if r.URL.Query().Get("download") == "1" {
+			var sb strings.Builder
+			for _, entry := range snapshot {
+				sb.WriteString(fmt.Sprintf("%s [%s] %s\n", entry.Timestamp, entry.Level, entry.Message))
+			}
+			filename := fmt.Sprintf("firescrew_logs_%s.log", time.Now().Format("20060102_150405"))
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+			w.Write([]byte(sb.String()))
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"logs":    snapshot,
+		})
+
+	case http.MethodDelete:
+		logBufferMu.Lock()
+		logBuffer = nil
+		logBufferMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"success": true})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
@@ -859,6 +1087,10 @@ func Serve(path string, addr string, webUIDir ...string) error {
 	})
 
 	mux.HandleFunc("/api", promptHandler)
+	mux.HandleFunc("/api/config", configHandler)
+	mux.HandleFunc("/api/snapshot", snapshotHandler)
+	mux.HandleFunc("/api/restart", restartHandler)
+	mux.HandleFunc("/api/logs", logsHandler)
 
 	Log("info", fmt.Sprintf("Serving files from %s at %s (static dir: %s)", mediaPath, addr, staticDir))
 

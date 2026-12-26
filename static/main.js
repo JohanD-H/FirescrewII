@@ -606,3 +606,736 @@ window.onclick = function (event) {
         closeModal();
     }
 }
+
+// ============================================================================
+// CONFIGURATION EDITOR & VISUAL IGNORE ZONE CANVAS
+// ============================================================================
+
+const COCO_CLASSES = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
+    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+    "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe",
+    "backpack", "umbrella", "handbag", "tie", "suitcase",
+    "frisbee", "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket",
+    "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl",
+    "banana", "apple", "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake",
+    "chair", "couch", "potted plant", "bed", "dining table", "toilet",
+    "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator",
+    "book", "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush"
+];
+
+let activeConfig = {};
+let selectedZoneIndex = -1;
+let isDrawingZone = false;
+
+const configModal = document.getElementById('configModal');
+const zoneCanvas = document.getElementById('zoneCanvas');
+const zoneCtx = zoneCanvas ? zoneCanvas.getContext('2d') : null;
+
+function getNestedValue(obj, path) {
+    return path.split('.').reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), obj);
+}
+
+function setNestedValue(obj, path, value) {
+    const parts = path.split('.');
+    let cur = obj;
+    for (let i = 0; i < parts.length - 1; i++) {
+        if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') {
+            cur[parts[i]] = {};
+        }
+        cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = value;
+}
+
+function setConfigStatus(text, type = 'ok') {
+    const el = document.getElementById('configStatusMsg');
+    el.textContent = text;
+    el.className = `config-status ${type}`;
+}
+
+function populateFormFromConfig() {
+    document.querySelectorAll('#configBody [data-path]').forEach(el => {
+        const path = el.dataset.path;
+        const val = getNestedValue(activeConfig, path);
+        if (el.type === 'checkbox') {
+            el.checked = Boolean(val);
+        } else if (val !== undefined && val !== null) {
+            el.value = val;
+        } else {
+            el.value = '';
+        }
+    });
+
+    // Populate COCO class chips
+    const picker = document.getElementById('classPickerContainer');
+    const selectedClasses = (activeConfig.motion && Array.isArray(activeConfig.motion.lookForClasses))
+        ? activeConfig.motion.lookForClasses
+        : [];
+
+    picker.innerHTML = '';
+    COCO_CLASSES.forEach(cls => {
+        const chip = document.createElement('div');
+        chip.className = 'class-chip' + (selectedClasses.includes(cls) ? ' selected' : '');
+        chip.innerHTML = `<i class="${getObjectIcon(cls)}"></i> ${cls}`;
+        chip.addEventListener('click', () => {
+            chip.classList.toggle('selected');
+            syncFormToConfig();
+        });
+        picker.appendChild(chip);
+    });
+
+    // Sync Raw JSON tab
+    document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+
+    renderZoneList();
+    drawZoneCanvas();
+}
+
+function syncFormToConfig() {
+    document.querySelectorAll('#configBody [data-path]').forEach(el => {
+        const path = el.dataset.path;
+        let val;
+        if (el.type === 'checkbox') {
+            val = el.checked;
+        } else if (el.type === 'number') {
+            val = el.value === '' ? 0 : Number(el.value);
+        } else {
+            val = el.value;
+        }
+        setNestedValue(activeConfig, path, val);
+    });
+
+    const chosenClasses = Array.from(document.querySelectorAll('#classPickerContainer .class-chip.selected'))
+        .map(el => el.textContent.trim());
+    setNestedValue(activeConfig, 'motion.lookForClasses', chosenClasses);
+
+    document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+}
+
+// Listen for input changes on all bound fields
+document.querySelectorAll('#configBody [data-path]').forEach(el => {
+    el.addEventListener('change', () => {
+        syncFormToConfig();
+        if (el.dataset.path === 'streamDrawIgnoredAreas') drawZoneCanvas();
+    });
+});
+
+// Tab switching
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        // If leaving Raw JSON tab, parse any manual edits first
+        if (document.getElementById('tab-raw').classList.contains('active')) {
+            try {
+                activeConfig = JSON.parse(document.getElementById('rawJsonEditor').value);
+                populateFormFromConfig();
+            } catch (e) {
+                setConfigStatus('Invalid JSON in Raw tab: ' + e.message, 'err');
+                return;
+            }
+        }
+
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+
+        if (btn.dataset.tab === 'tab-zones') {
+            loadLiveFrameForZones();
+        } else if (btn.dataset.tab === 'tab-raw') {
+            syncFormToConfig();
+        }
+    });
+});
+
+// ============================================================================
+// IGNORE ZONE CANVAS LOGIC (Coordinates format: "Top,Bottom,Left,Right")
+// ============================================================================
+
+function parseZoneCoords(coordStr) {
+    const parts = (coordStr || '0,0,0,0').split(',').map(n => parseInt(n.trim(), 10) || 0);
+    return { top: parts[0], bottom: parts[1], left: parts[2], right: parts[3] };
+}
+
+function loadLiveFrameForZones() {
+    const badge = document.getElementById('canvasResolutionBadge');
+    badge.textContent = 'Loading frame...';
+
+    zoneBgImage = new Image();
+    zoneBgImage.onload = function () {
+        zoneCanvas.width = zoneBgImage.naturalWidth || 640;
+        zoneCanvas.height = zoneBgImage.naturalHeight || 480;
+        badge.textContent = `Lo-Res Frame: ${zoneCanvas.width} × ${zoneCanvas.height}`;
+        drawZoneCanvas();
+    };
+    zoneBgImage.onerror = function () {
+        const w = getNestedValue(activeConfig, 'loStreamParamBypass.width') || 640;
+        const h = getNestedValue(activeConfig, 'loStreamParamBypass.height') || 480;
+        zoneCanvas.width = w;
+        zoneCanvas.height = h;
+        badge.textContent = `No Live Frame (Canvas: ${w} × ${h})`;
+        drawZoneCanvas();
+    };
+    zoneBgImage.src = '/api/snapshot?t=' + Date.now();
+}
+
+let zoneAction = null; // null | 'draw' | 'move' | 'resize'
+let activeHandle = null; // 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+let dragStart = { x: 0, y: 0 };
+let dragCurrent = { x: 0, y: 0 };
+let initialZoneRect = null;
+let zoneBgImage = new Image();
+
+const HANDLE_SIZE = 8;
+
+function getHandlesForRect(r) {
+    const midX = Math.round((r.left + r.right) / 2);
+    const midY = Math.round((r.top + r.bottom) / 2);
+    return {
+        nw: { x: r.left,  y: r.top,    cursor: 'nwse-resize' },
+        n:  { x: midX,    y: r.top,    cursor: 'ns-resize' },
+        ne: { x: r.right, y: r.top,    cursor: 'nesw-resize' },
+        e:  { x: r.right, y: midY,     cursor: 'ew-resize' },
+        se: { x: r.right, y: r.bottom, cursor: 'nwse-resize' },
+        s:  { x: midX,    y: r.bottom, cursor: 'ns-resize' },
+        sw: { x: r.left,  y: r.bottom, cursor: 'nesw-resize' },
+        w:  { x: r.left,  y: midY,     cursor: 'ew-resize' }
+    };
+}
+
+function hitTestHandle(pt, r) {
+    const handles = getHandlesForRect(r);
+    const hitRadius = HANDLE_SIZE + 2;
+    for (const key of Object.keys(handles)) {
+        const h = handles[key];
+        if (Math.abs(pt.x - h.x) <= hitRadius && Math.abs(pt.y - h.y) <= hitRadius) {
+            return { name: key, cursor: h.cursor };
+        }
+    }
+    return null;
+}
+
+function hitTestBox(pt, zones) {
+    // Search top-to-bottom (reverse order) so overlapping boxes select the topmost one
+    for (let i = zones.length - 1; i >= 0; i--) {
+        const r = parseZoneCoords(zones[i].coordinates);
+        if (r.left === 0 && r.top === 0 && r.right === 0 && r.bottom === 0) continue;
+        if (pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function formatZoneCoords(r) {
+    return `${Math.round(r.top)},${Math.round(r.bottom)},${Math.round(r.left)},${Math.round(r.right)}`;
+}
+
+function drawZoneCanvas() {
+    if (!zoneCtx) return;
+    zoneCtx.clearRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+
+    if (zoneBgImage.complete && zoneBgImage.naturalWidth > 0) {
+        zoneCtx.drawImage(zoneBgImage, 0, 0, zoneCanvas.width, zoneCanvas.height);
+    } else {
+        zoneCtx.fillStyle = '#181818';
+        zoneCtx.fillRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+    }
+
+    const zones = activeConfig.ignoreAreasClasses || new Array();
+    zones.forEach((z, idx) => {
+        const r = parseZoneCoords(z.coordinates);
+        if (r.left === 0 && r.top === 0 && r.right === 0 && r.bottom === 0) return;
+
+        const isSelected = idx === selectedZoneIndex;
+        zoneCtx.fillStyle = isSelected ? 'rgba(255, 152, 0, 0.35)' : 'rgba(244, 67, 54, 0.28)';
+        zoneCtx.strokeStyle = isSelected ? '#ff9800' : '#ff3d00';
+        zoneCtx.lineWidth = isSelected ? 2 : 2;
+
+        zoneCtx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+        zoneCtx.strokeRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+
+        zoneCtx.fillStyle = '#fff';
+        zoneCtx.font = 'bold 12px Arial';
+        zoneCtx.fillText(z.name || `B${idx + 1}`, r.left + 5, r.top + 14);
+
+        // Draw 8 resize handles on the currently selected box
+        if (isSelected) {
+            const handles = getHandlesForRect(r);
+            const half = HANDLE_SIZE / 2;
+            Object.values(handles).forEach(h => {
+                zoneCtx.fillStyle = '#ffffff';
+                zoneCtx.strokeStyle = '#ff9800';
+                zoneCtx.lineWidth = 1.5;
+                zoneCtx.fillRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
+                zoneCtx.strokeRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
+            });
+        }
+    });
+
+    // Active drag preview when drawing a brand-new box
+    if (zoneAction === 'draw') {
+        const left = Math.min(dragStart.x, dragCurrent.x);
+        const right = Math.max(dragStart.x, dragCurrent.x);
+        const top = Math.min(dragStart.y, dragCurrent.y);
+        const bottom = Math.max(dragStart.y, dragCurrent.y);
+
+        zoneCtx.fillStyle = 'rgba(41, 121, 255, 0.3)';
+        zoneCtx.strokeStyle = '#448aff';
+        zoneCtx.lineWidth = 2;
+        zoneCtx.setLineDash([5, 5]);
+        zoneCtx.fillRect(left, top, right - left, bottom - top);
+        zoneCtx.strokeRect(left, top, right - left, bottom - top);
+        zoneCtx.setLineDash([]);
+    }
+}
+
+if (zoneCanvas) {
+    zoneCanvas.addEventListener('mousedown', (e) => {
+        const pt = getCanvasCoords(e);
+        const zones = activeConfig.ignoreAreasClasses || new Array();
+        dragStart = pt;
+        dragCurrent = { ...pt };
+
+        // 1. Check if clicking a resize handle on the currently selected box
+        if (selectedZoneIndex >= 0 && zones[selectedZoneIndex]) {
+            const selRect = parseZoneCoords(zones[selectedZoneIndex].coordinates);
+            const handle = hitTestHandle(pt, selRect);
+            if (handle) {
+                zoneAction = 'resize';
+                activeHandle = handle.name;
+                initialZoneRect = { ...selRect };
+                return;
+            }
+        }
+
+        // 2. Check if clicking inside an existing box (selects it & prepares to move)
+        const hitIdx = hitTestBox(pt, zones);
+        if (hitIdx >= 0) {
+            selectedZoneIndex = hitIdx;
+            zoneAction = 'move';
+            initialZoneRect = parseZoneCoords(zones[hitIdx].coordinates);
+            renderZoneList();
+            drawZoneCanvas();
+            return;
+        }
+
+        // 3. Otherwise, start drawing a new box on empty canvas space
+        selectedZoneIndex = -1;
+        zoneAction = 'draw';
+        renderZoneList();
+        drawZoneCanvas();
+    });
+
+    zoneCanvas.addEventListener('mousemove', (e) => {
+        const pt = getCanvasCoords(e);
+        const zones = activeConfig.ignoreAreasClasses || new Array();
+
+        // Update hover cursor when idle
+        if (!zoneAction) {
+            if (selectedZoneIndex >= 0 && zones[selectedZoneIndex]) {
+                const handle = hitTestHandle(pt, parseZoneCoords(zones[selectedZoneIndex].coordinates));
+                if (handle) {
+                    zoneCanvas.style.cursor = handle.cursor;
+                    return;
+                }
+            }
+            zoneCanvas.style.cursor = hitTestBox(pt, zones) >= 0 ? 'move' : 'crosshair';
+            return;
+        }
+
+        dragCurrent = pt;
+        const dx = pt.x - dragStart.x;
+        const dy = pt.y - dragStart.y;
+
+        if (zoneAction === 'move' && selectedZoneIndex >= 0 && initialZoneRect) {
+            const w = initialZoneRect.right - initialZoneRect.left;
+            const h = initialZoneRect.bottom - initialZoneRect.top;
+            let newLeft = Math.max(0, Math.min(zoneCanvas.width - w, initialZoneRect.left + dx));
+            let newTop = Math.max(0, Math.min(zoneCanvas.height - h, initialZoneRect.top + dy));
+
+            zones[selectedZoneIndex].coordinates = formatZoneCoords({
+                left: newLeft,
+                top: newTop,
+                right: newLeft + w,
+                bottom: newTop + h
+            });
+            renderZoneList();
+        } else if (zoneAction === 'resize' && selectedZoneIndex >= 0 && initialZoneRect) {
+            let { left, top, right, bottom } = initialZoneRect;
+            const minSize = 6;
+
+            if (activeHandle.includes('w')) left = Math.max(0, Math.min(right - minSize, initialZoneRect.left + dx));
+            if (activeHandle.includes('e')) right = Math.min(zoneCanvas.width, Math.max(left + minSize, initialZoneRect.right + dx));
+            if (activeHandle.includes('n')) top = Math.max(0, Math.min(bottom - minSize, initialZoneRect.top + dy));
+            if (activeHandle.includes('s')) bottom = Math.min(zoneCanvas.height, Math.max(top + minSize, initialZoneRect.bottom + dy));
+
+            zones[selectedZoneIndex].coordinates = formatZoneCoords({ left, top, right, bottom });
+            renderZoneList();
+        }
+
+        drawZoneCanvas();
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (!zoneAction) return;
+
+        if (zoneAction === 'draw') {
+            const left = Math.min(dragStart.x, dragCurrent.x);
+            const right = Math.max(dragStart.x, dragCurrent.x);
+            const top = Math.min(dragStart.y, dragCurrent.y);
+            const bottom = Math.max(dragStart.y, dragCurrent.y);
+
+            if ((right - left) >= 5 && (bottom - top) >= 5) {
+                if (!Array.isArray(activeConfig.ignoreAreasClasses)) {
+                    activeConfig.ignoreAreasClasses = new Array();
+                }
+                const nextNum = activeConfig.ignoreAreasClasses.length + 1;
+                activeConfig.ignoreAreasClasses.push({
+                    name: `B${nextNum}`,
+                    class: new Array(),
+                    coordinates: formatZoneCoords({ left, top, right, bottom })
+                });
+                selectedZoneIndex = activeConfig.ignoreAreasClasses.length - 1;
+                renderZoneList();
+            }
+        }
+
+        if (zoneAction === 'draw' || zoneAction === 'move' || zoneAction === 'resize') {
+            document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+        }
+
+        zoneAction = null;
+        activeHandle = null;
+        initialZoneRect = null;
+        drawZoneCanvas();
+    });
+}
+
+function getCanvasCoords(evt) {
+    const rect = zoneCanvas.getBoundingClientRect();
+    const scaleX = zoneCanvas.width / rect.width;
+    const scaleY = zoneCanvas.height / rect.height;
+    return {
+        x: Math.max(0, Math.min(zoneCanvas.width, Math.round((evt.clientX - rect.left) * scaleX))),
+        y: Math.max(0, Math.min(zoneCanvas.height, Math.round((evt.clientY - rect.top) * scaleY)))
+    };
+}
+
+if (zoneCanvas) {
+    zoneCanvas.addEventListener('mousedown', (e) => {
+        isDrawingZone = true;
+        dragStart = getCanvasCoords(e);
+        dragCurrent = { ...dragStart };
+    });
+
+    zoneCanvas.addEventListener('mousemove', (e) => {
+        if (!isDrawingZone) return;
+        dragCurrent = getCanvasCoords(e);
+        drawZoneCanvas();
+    });
+
+    window.addEventListener('mouseup', () => {
+        if (!isDrawingZone) return;
+        isDrawingZone = false;
+
+        const left = Math.min(dragStart.x, dragCurrent.x);
+        const right = Math.max(dragStart.x, dragCurrent.x);
+        const top = Math.min(dragStart.y, dragCurrent.y);
+        const bottom = Math.max(dragStart.y, dragCurrent.y);
+
+        // Ignore accidental tiny clicks (< 5px)
+        if ((right - left) >= 5 && (bottom - top) >= 5) {
+            if (!Array.isArray(activeConfig.ignoreAreasClasses)) {
+                activeConfig.ignoreAreasClasses = new Array();
+            }
+            const nextNum = activeConfig.ignoreAreasClasses.length + 1;
+            activeConfig.ignoreAreasClasses.push({
+                name: `B${nextNum}`,
+                class: new Array(),
+                coordinates: `${top},${bottom},${left},${right}`
+            });
+            selectedZoneIndex = activeConfig.ignoreAreasClasses.length - 1;
+            renderZoneList();
+            document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+        }
+        drawZoneCanvas();
+    });
+}
+
+function renderZoneList() {
+    const listEl = document.getElementById('zoneList');
+    const zones = activeConfig.ignoreAreasClasses || new Array();
+    document.getElementById('zoneCount').textContent = zones.length;
+    listEl.innerHTML = '';
+
+    zones.forEach((zone, idx) => {
+        const item = document.createElement('div');
+        item.className = 'zone-item' + (idx === selectedZoneIndex ? ' selected' : '');
+
+        const headerDiv = document.createElement('div');
+        headerDiv.className = 'zone-item-header';
+
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.className = 'zone-name-input';
+        nameInput.value = zone.name || '';
+        nameInput.placeholder = 'Zone Name';
+
+        const coordsSpan = document.createElement('span');
+        coordsSpan.className = 'zone-coords';
+        coordsSpan.textContent = zone.coordinates;
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger';
+        delBtn.style.padding = '3px 7px';
+        delBtn.title = 'Delete Zone';
+        delBtn.innerHTML = '<i class="fas fa-times"></i>';
+
+        headerDiv.appendChild(nameInput);
+        headerDiv.appendChild(coordsSpan);
+        headerDiv.appendChild(delBtn);
+
+        const classesInput = document.createElement('input');
+        classesInput.type = 'text';
+        classesInput.className = 'zone-classes-input';
+        classesInput.value = Array.isArray(zone.class) ? zone.class.join(', ') : '';
+        classesInput.placeholder = 'Classes (blank = ignore ALL, or: car, truck)';
+
+        item.appendChild(headerDiv);
+        item.appendChild(classesInput);
+
+        item.addEventListener('click', () => {
+            selectedZoneIndex = idx;
+            renderZoneList();
+            drawZoneCanvas();
+        });
+
+        nameInput.addEventListener('input', (e) => {
+            e.stopPropagation();
+            zone.name = e.target.value;
+            drawZoneCanvas();
+        });
+
+        classesInput.addEventListener('change', (e) => {
+            e.stopPropagation();
+            zone.class = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+        });
+
+        delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activeConfig.ignoreAreasClasses.splice(idx, 1);
+            if (selectedZoneIndex >= activeConfig.ignoreAreasClasses.length) {
+                selectedZoneIndex = -1;
+            }
+            renderZoneList();
+            drawZoneCanvas();
+        });
+
+        listEl.appendChild(item);
+    });
+}
+
+document.getElementById('refreshSnapshotBtn').addEventListener('click', loadLiveFrameForZones);
+document.getElementById('clearZonesBtn').addEventListener('click', () => {
+    activeConfig.ignoreAreasClasses = new Array();
+    selectedZoneIndex = -1;
+    renderZoneList();
+    drawZoneCanvas();
+});
+
+// ============================================================================
+// OPEN / SAVE / RESTART HANDLERS
+// ============================================================================
+
+document.getElementById('openSettingsBtn').addEventListener('click', () => {
+    setConfigStatus('Loading...', 'ok');
+    configModal.style.display = 'block';
+    document.body.style.overflow = 'hidden';
+
+    fetch('/api/config')
+        .then(res => res.json())
+        .then(data => {
+            if (data.success === false) {
+                setConfigStatus(data.error, 'err');
+                return;
+            }
+            activeConfig = data;
+            populateFormFromConfig();
+            setConfigStatus('Loaded', 'ok');
+            if (document.getElementById('tab-zones').classList.contains('active')) {
+                loadLiveFrameForZones();
+            }
+        })
+        .catch(err => setConfigStatus('Failed to load config: ' + err, 'err'));
+});
+
+document.getElementById('closeConfigBtn').addEventListener('click', () => {
+    configModal.style.display = 'none';
+    document.body.style.overflow = '';
+});
+
+document.getElementById('saveConfigBtn').addEventListener('click', () => {
+    if (document.getElementById('tab-raw').classList.contains('active')) {
+        try {
+            activeConfig = JSON.parse(document.getElementById('rawJsonEditor').value);
+        } catch (e) {
+            setConfigStatus('Invalid JSON: ' + e.message, 'err');
+            return;
+        }
+    } else {
+        syncFormToConfig();
+    }
+
+    setConfigStatus('Saving...', 'ok');
+    fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(activeConfig)
+    })
+        .then(res => res.json())
+        .then(res => {
+            if (!res.success) {
+                setConfigStatus(res.error || 'Save failed', 'err');
+                return;
+            }
+            if (res.restartRequired) {
+                setConfigStatus('Saved! Stream/AI changes require a restart.', 'warn');
+                document.getElementById('restartServerBtn').style.display = 'inline-flex';
+            } else {
+                setConfigStatus('Saved & hot-reloaded!', 'ok');
+            }
+        })
+        .catch(err => setConfigStatus('Error saving: ' + err, 'err'));
+});
+
+document.getElementById('restartServerBtn').addEventListener('click', () => {
+    if (!confirm('Restart Firescrew now? Active recordings will briefly pause while streams reconnect.')) {
+        return;
+    }
+    setConfigStatus('Restarting server...', 'warn');
+    fetch('/api/restart', { method: 'POST' })
+        .then(() => {
+            setTimeout(() => location.reload(), 2500);
+        })
+        .catch(() => {
+            setTimeout(() => location.reload(), 2500);
+        });
+});
+
+// ============================================================================
+// LIVE CONSOLE LOG VIEWER
+// ============================================================================
+
+let logPollTimer = null;
+let cachedLogEntries = new Array();
+
+function renderLogs() {
+    const viewer = document.getElementById('logViewer');
+    if (!viewer) return;
+
+    const filterLevel = document.getElementById('logLevelFilter').value;
+    const autoScroll = document.getElementById('logAutoScrollChk').checked;
+
+    const filtered = filterLevel === 'ALL'
+        ? cachedLogEntries
+        : cachedLogEntries.filter(entry => entry.level === filterLevel);
+
+    viewer.innerHTML = '';
+    if (filtered.length === 0) {
+        viewer.innerHTML = '<div style="color:#777;">No log entries to display.</div>';
+        return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    filtered.forEach(entry => {
+        const line = document.createElement('div');
+        line.className = `log-line log-${entry.level}`;
+        line.textContent = `${entry.timestamp} [${entry.level}] ${entry.message}`;
+        fragment.appendChild(line);
+    });
+    viewer.appendChild(fragment);
+
+    if (autoScroll) {
+        viewer.scrollTop = viewer.scrollHeight;
+    }
+}
+
+function fetchLogs() {
+    fetch('/api/logs')
+        .then(res => res.json())
+        .then(data => {
+            if (data && data.success) {
+                cachedLogEntries = data.logs || new Array();
+                renderLogs();
+            }
+        })
+        .catch(err => console.warn('Failed to fetch logs:', err));
+}
+
+function startLogPolling() {
+    stopLogPolling();
+    fetchLogs();
+    if (document.getElementById('logAutoUpdateChk').checked) {
+        logPollTimer = setInterval(() => {
+            const modalOpen = configModal.style.display === 'block';
+            const logTabActive = document.getElementById('tab-logs').classList.contains('active');
+            if (modalOpen && logTabActive) {
+                fetchLogs();
+            }
+        }, 2000);
+    }
+}
+
+function stopLogPolling() {
+    if (logPollTimer) {
+        clearInterval(logPollTimer);
+        logPollTimer = null;
+    }
+}
+
+document.getElementById('refreshLogsBtn').addEventListener('click', fetchLogs);
+
+document.getElementById('downloadLogsBtn').addEventListener('click', () => {
+    triggerDownload('/api/logs?download=1', 'firescrew.log');
+});
+
+document.getElementById('clearLogsBtn').addEventListener('click', () => {
+    fetch('/api/logs', { method: 'DELETE' })
+        .then(() => {
+            cachedLogEntries = new Array();
+            renderLogs();
+        })
+        .catch(err => console.warn('Failed to clear logs:', err));
+});
+
+document.getElementById('logAutoUpdateChk').addEventListener('change', (e) => {
+    if (e.target.checked) {
+        startLogPolling();
+    } else {
+        stopLogPolling();
+    }
+});
+
+document.getElementById('logAutoScrollChk').addEventListener('change', () => {
+    if (document.getElementById('logAutoScrollChk').checked) {
+        const viewer = document.getElementById('logViewer');
+        viewer.scrollTop = viewer.scrollHeight;
+    }
+});
+
+document.getElementById('logLevelFilter').addEventListener('change', renderLogs);
+
+// Trigger initial log fetch whenever the Logs tab is selected
+document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (btn.dataset.tab === 'tab-logs') {
+            startLogPolling();
+        } else {
+            stopLogPolling();
+        }
+    });
+});
