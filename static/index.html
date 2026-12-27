@@ -206,8 +206,21 @@
                             <small>Device index used when GPU acceleration is enabled.</small>
                         </div>
                         <div class="form-group full-width">
-                            <label>Target Detection Classes (Click to toggle)</label>
-                            <div id="classPickerContainer" class="class-picker"></div>
+                            <div class="class-header-row">
+                                <label>Target Detection Classes (<span id="selectedClassCount">0</span> active)</label>
+                                <div class="preset-btns">
+                                    <button type="button" class="btn-mini" data-preset="security">People &amp; Vehicles</button>
+                                    <button type="button" class="btn-mini" data-preset="animals">+ Animals</button>
+                                    <button type="button" class="btn-mini btn-mini-danger" data-preset="clear">Clear</button>
+                                </div>
+                            </div>
+
+                            <div id="activeClassChips" class="active-class-chips"></div>
+
+                            <div class="class-search-wrap">
+                                <input type="text" id="classSearchInput" placeholder="Search to add classes (e.g., package, bear, boat)..." autocomplete="off">
+                                <div id="classDropdownList" class="class-dropdown-list" style="display:none;"></div>
+                            </div>
                         </div>
                     </div>
                 </div>

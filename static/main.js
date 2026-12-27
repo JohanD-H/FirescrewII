@@ -703,6 +703,105 @@ function setConfigStatus(text, type = 'ok') {
     el.className = `config-status ${type}`;
 }
 
+const CLASS_PRESETS = {
+    security: ["person", "bicycle", "car", "motorcycle", "bus", "truck"],
+    animals: ["bird", "cat", "dog", "horse", "bear"]
+};
+
+function renderActiveClasses() {
+    const container = document.getElementById('activeClassChips');
+    const countEl = document.getElementById('selectedClassCount');
+    if (!container) return;
+
+    const selected = (activeConfig.motion && Array.isArray(activeConfig.motion.lookForClasses))
+        ? activeConfig.motion.lookForClasses
+        : new Array();
+
+    countEl.textContent = selected.length;
+    container.innerHTML = '';
+
+    if (selected.length === 0) {
+        container.innerHTML = '<span style="color:#6e7681; font-size:0.82rem;">No classes selected (AI will not trigger events)</span>';
+        return;
+    }
+
+    selected.forEach(cls => {
+        const chip = document.createElement('span');
+        chip.className = 'active-chip';
+        chip.innerHTML = `<i class="${getObjectIcon(cls)}"></i> ${cls} <span class="remove-chip" title="Remove">&times;</span>`;
+        chip.querySelector('.remove-chip').addEventListener('click', () => {
+            activeConfig.motion.lookForClasses = activeConfig.motion.lookForClasses.filter(c => c !== cls);
+            renderActiveClasses();
+            document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+            markConfigDirty();
+        });
+        container.appendChild(chip);
+    });
+}
+
+function renderClassDropdown(filterText = '') {
+    const dropdown = document.getElementById('classDropdownList');
+    const selected = (activeConfig.motion && Array.isArray(activeConfig.motion.lookForClasses))
+        ? activeConfig.motion.lookForClasses
+        : new Array();
+
+    const q = filterText.trim().toLowerCase();
+    const matches = COCO_CLASSES.filter(cls => !selected.includes(cls) && (!q || cls.includes(q)));
+
+    dropdown.innerHTML = '';
+    if (matches.length === 0) {
+        dropdown.innerHTML = '<div style="padding:8px 12px; color:#888; font-size:0.84rem;">No matching classes</div>';
+    } else {
+        matches.forEach(cls => {
+            const row = document.createElement('div');
+            row.className = 'class-dropdown-item';
+            row.innerHTML = `<i class="${getObjectIcon(cls)}" style="width:16px;"></i> <span>${cls}</span>`;
+            row.addEventListener('mousedown', (e) => {
+                e.preventDefault(); // Prevent input blur before click registers
+                if (!activeConfig.motion) activeConfig.motion = {};
+                if (!Array.isArray(activeConfig.motion.lookForClasses)) activeConfig.motion.lookForClasses = new Array();
+                activeConfig.motion.lookForClasses.push(cls);
+
+                const searchInput = document.getElementById('classSearchInput');
+                searchInput.value = '';
+                renderActiveClasses();
+                renderClassDropdown('');
+                document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+                markConfigDirty();
+            });
+            dropdown.appendChild(row);
+        });
+    }
+    dropdown.style.display = 'block';
+}
+
+// Search input & preset button listeners
+const classSearchEl = document.getElementById('classSearchInput');
+if (classSearchEl) {
+    classSearchEl.addEventListener('focus', () => renderClassDropdown(classSearchEl.value));
+    classSearchEl.addEventListener('input', () => renderClassDropdown(classSearchEl.value));
+    classSearchEl.addEventListener('blur', () => {
+        setTimeout(() => { document.getElementById('classDropdownList').style.display = 'none'; }, 150);
+    });
+}
+
+document.querySelectorAll('.preset-btns .btn-mini').forEach(btn => {
+    btn.addEventListener('click', () => {
+        if (!activeConfig.motion) activeConfig.motion = {};
+        const current = Array.isArray(activeConfig.motion.lookForClasses) ? activeConfig.motion.lookForClasses : new Array();
+        const preset = btn.dataset.preset;
+
+        if (preset === 'clear') {
+            activeConfig.motion.lookForClasses = new Array();
+        } else if (CLASS_PRESETS[preset]) {
+            activeConfig.motion.lookForClasses = Array.from(new Set([...current, ...CLASS_PRESETS[preset]]));
+        }
+        renderActiveClasses();
+        document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+        markConfigDirty();
+    });
+});
+
 function populateFormFromConfig() {
     document.querySelectorAll('#configBody [data-path]').forEach(el => {
         const path = el.dataset.path;
@@ -726,25 +825,8 @@ function populateFormFromConfig() {
         ? (mDir ? `${mDir.replace(/\/+$/, '')}/${mName}.onnx` : `${mName}.onnx`)
         : '';
 
-    // Populate COCO class chips
-    const picker = document.getElementById('classPickerContainer');
-    const selectedClasses = (activeConfig.motion && Array.isArray(activeConfig.motion.lookForClasses))
-        ? activeConfig.motion.lookForClasses
-        : [];
-
-    picker.innerHTML = '';
-    COCO_CLASSES.forEach(cls => {
-        const chip = document.createElement('div');
-        chip.className = 'class-chip' + (selectedClasses.includes(cls) ? ' selected' : '');
-        chip.innerHTML = `<i class="${getObjectIcon(cls)}"></i> ${cls}`;
-        chip.addEventListener('click', () => {
-          chip.classList.toggle('selected');
-          syncFormToConfig();
-           markConfigDirty();
-        });
-        picker.appendChild(chip);
-    });
-
+    renderActiveClasses();
+    
     const m = activeConfig.motion || {};
     let backend = 'cpu';
     if (m.onnxEnableCuda) backend = 'cuda';
@@ -788,10 +870,6 @@ function syncFormToConfig() {
         setNestedValue(activeConfig, 'motion.onnxModelsDir', '');
         setNestedValue(activeConfig, 'motion.onnxModel', '');
     }
-
-    const chosenClasses = Array.from(document.querySelectorAll('#classPickerContainer .class-chip.selected'))
-        .map(el => el.textContent.trim());
-    setNestedValue(activeConfig, 'motion.lookForClasses', chosenClasses);
 
     const backend = document.getElementById('hwBackendSelect').value;
     setNestedValue(activeConfig, 'motion.onnxEnableCuda', backend === 'cuda');
