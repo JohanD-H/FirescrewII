@@ -91,6 +91,8 @@ var (
 	maxLogBuffer = 1000
 )
 
+var LiveStreamHandler http.Handler
+
 // AppendLog stores a log entry in the in-memory ring buffer for the WebUI
 func AppendLog(timestamp, level, msg string) {
 	logBufferMu.Lock()
@@ -1087,14 +1089,97 @@ func Serve(path string, addr string, webUIDir ...string) error {
 	})
 
 	mux.HandleFunc("/api", promptHandler)
+    mux.HandleFunc("/api/browse", browseHandler)
 	mux.HandleFunc("/api/config", configHandler)
 	mux.HandleFunc("/api/snapshot", snapshotHandler)
 	mux.HandleFunc("/api/restart", restartHandler)
 	mux.HandleFunc("/api/logs", logsHandler)
+	mux.HandleFunc("/api/stream", func(w http.ResponseWriter, r *http.Request) {
+		if LiveStreamHandler == nil {
+			http.Error(w, "Live output stream is disabled in configuration", http.StatusServiceUnavailable)
+			return
+		}
+		LiveStreamHandler.ServeHTTP(w, r)
+	})
+
 
 	Log("info", fmt.Sprintf("Serving files from %s at %s (static dir: %s)", mediaPath, addr, staticDir))
 
 	return http.ListenAndServe(addr, mux)
+}
+
+func browseHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	mode := strings.TrimSpace(r.URL.Query().Get("mode")) // "dir" or "file"
+
+	if reqPath == "" {
+		reqPath = "."
+	}
+
+	absPath, err := filepath.Abs(reqPath)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+		return
+	}
+
+	// If the user passed a file path, browse its parent directory
+	if info, err := os.Stat(absPath); err == nil && !info.IsDir() {
+		absPath = filepath.Dir(absPath)
+	}
+
+	entries, err := os.ReadDir(absPath)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]any{"success": false, "error": err.Error()})
+		return
+	}
+
+	type fsItem struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		IsDir bool   `json:"isDir"`
+	}
+
+	var items []fsItem
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		isDir := entry.IsDir()
+		if !isDir {
+			if mode == "dir" {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(name))
+			switch mode {
+			case "script":
+				if ext != ".ps1" && ext != ".sh" && ext != ".bat" && ext != ".cmd" && ext != ".py" && ext != ".xx" {
+					continue
+				}
+			default: // "file" (AI models)
+				if ext != ".onnx" && ext != ".tflite" {
+					continue
+				}
+			}
+		}
+		items = append(items, fsItem{
+			Name:  name,
+			Path:  filepath.ToSlash(filepath.Join(absPath, name)),
+			IsDir: isDir,
+		})
+	}
+
+	parent := filepath.ToSlash(filepath.Dir(absPath))
+	json.NewEncoder(w).Encode(map[string]any{
+		"success": true,
+		"current": filepath.ToSlash(absPath),
+		"parent":  parent,
+		"items":   items,
+	})
 }
 
 // func main() {

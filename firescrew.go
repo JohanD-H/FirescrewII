@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+    "sync/atomic"
 	"syscall"
 	"time"
 
@@ -133,10 +134,10 @@ type Config struct {
 	PixelMotionAreaThreshold      float64           `json:"pixelMotionAreaThreshold"`
 	ObjectCenterMovementThreshold float64           `json:"objectCenterMovementThreshold"`
 	ObjectAreaThreshold           float64           `json:"objectAreaThreshold"`
-	StreamDrawIgnoredAreas        bool              `json:"streamDrawIgnoredAreas"`
+//	StreamDrawIgnoredAreas        bool              `json:"streamDrawIgnoredAreas"`
 	IgnoreAreasClasses            []IgnoreAreaClass `json:"ignoreAreasClasses"`
-	EnableOutputStream            bool              `json:"enableOutputStream"`
-	OutputStreamAddr              string            `json:"outputStreamAddr"`
+//	EnableOutputStream            bool              `json:"enableOutputStream"`
+//	OutputStreamAddr              string            `json:"outputStreamAddr"`
 	Motion                        struct {
         EveryNthFrame             FlexInt           `json:"everyNthFrame"`
 		OnnxModel                 string            `json:"onnxModel"`
@@ -358,6 +359,7 @@ type RecordMsg struct {
 
 var latestRawFrameMu sync.RWMutex
 var latestRawFrameJPEG []byte
+var activeStreamViewers atomic.Int32
 
 func (l *LogLevel) UnmarshalJSON(data []byte) error {
 	// Check for legacy boolean values first
@@ -453,6 +455,22 @@ func (s *RuntimeStats) RecordMotionEvent() {
 	s.Interval.MotionEvents++
 	s.Total.MotionEvents++
 	s.mu.Unlock()
+}
+
+func normalizeScriptPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	ext := filepath.Ext(p)
+	base := strings.TrimSuffix(p, ext)
+
+	if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
+		return base + ".ps1"
+	} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
+		return base + ".sh"
+	}
+	return p
 }
 
 func byteOffsetToLineCol(data []byte, offset int64) (int, int) {
@@ -820,15 +838,9 @@ func readConfig(path string) Config {
 	}
     
     // Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
+	// Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	if config.Events.ScriptPath != "" {
-		ext := filepath.Ext(config.Events.ScriptPath)
-		base := strings.TrimSuffix(config.Events.ScriptPath, ext)
-
-		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.Events.ScriptPath = base + ".ps1"
-		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.Events.ScriptPath = base + ".sh"
-		}
+		config.Events.ScriptPath = normalizeScriptPath(config.Events.ScriptPath)
 
 		// Verify the resolved script exists on disk at startup
 		if _, err := os.Stat(config.Events.ScriptPath); err != nil {
@@ -871,20 +883,14 @@ func readConfig(path string) Config {
         runtimeConfig.StatisticsInterval = int(config.StatisticsInterval)
     }
 
-	// Automatically match statisticsScript extension to host OS (.ps1 on Windows, .sh on Linux/macOS)
+	// Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	if config.StatisticsScript != "" {
-		ext := filepath.Ext(config.StatisticsScript)
-		base := strings.TrimSuffix(config.StatisticsScript, ext)
+		config.StatisticsScript = normalizeScriptPath(config.StatisticsScript)
 
-		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.StatisticsScript = base + ".ps1"
-		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.StatisticsScript = base + ".sh"
-		}
-
+		// Verify the resolved script exists on disk at startup
 		if _, err := os.Stat(config.StatisticsScript); err != nil {
 			absPath, _ := filepath.Abs(config.StatisticsScript)
-			Log("warning", fmt.Sprintf("Statistics script '%s' (resolved: %s) does not exist: %v", config.StatisticsScript, absPath, err))
+			Log("warning", fmt.Sprintf("Events scriptPath '%s' (resolved: %s) does not exist: %v", config.StatisticsScript, absPath, err))
 		}
 	}
 
@@ -929,19 +935,14 @@ func readConfig(path string) Config {
 	}
 
 	// Automatically match purgeRoutine extension to host OS (.ps1 on Windows, .sh on Linux/macOS)
+	// Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	if config.Storage_Purge.PurgeRoutine != "" {
-		ext := filepath.Ext(config.Storage_Purge.PurgeRoutine)
-		base := strings.TrimSuffix(config.Storage_Purge.PurgeRoutine, ext)
+		config.Storage_Purge.PurgeRoutine = normalizeScriptPath(config.Storage_Purge.PurgeRoutine)
 
-		if runtime.GOOS == "windows" && (strings.EqualFold(ext, ".sh") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.Storage_Purge.PurgeRoutine = base + ".ps1"
-		} else if runtime.GOOS != "windows" && (strings.EqualFold(ext, ".ps1") || strings.EqualFold(ext, ".xx") || ext == "") {
-			config.Storage_Purge.PurgeRoutine = base + ".sh"
-		}
-
+		// Verify the resolved script exists on disk at startup
 		if _, err := os.Stat(config.Storage_Purge.PurgeRoutine); err != nil {
 			absPath, _ := filepath.Abs(config.Storage_Purge.PurgeRoutine)
-			Log("warning", fmt.Sprintf("Purge routine '%s' (resolved: %s) does not exist: %v", config.Storage_Purge.PurgeRoutine, absPath, err))
+			Log("warning", fmt.Sprintf("Events scriptPath '%s' (resolved: %s) does not exist: %v", config.Storage_Purge.PurgeRoutine, absPath, err))
 		}
 	}
 
@@ -1093,9 +1094,9 @@ func readConfig(path string) Config {
 	for _, ignoreAreaClass := range config.IgnoreAreasClasses {
 		Log("info", fmt.Sprintf("  Class: %v, Name: %s, Coordinates: %s", ignoreAreaClass.Class, ignoreAreaClass.Name, ignoreAreaClass.Coordinates))
 	}
-	Log("info", fmt.Sprintf("Draw Ignored Areas: %t", config.StreamDrawIgnoredAreas))
-	Log("info", fmt.Sprintf("Enable Output Stream: %t", config.EnableOutputStream))
-	Log("info", fmt.Sprintf("Output Stream Address: %s", config.OutputStreamAddr))
+	//Log("info", fmt.Sprintf("Draw Ignored Areas: %t", config.StreamDrawIgnoredAreas))
+	//Log("info", fmt.Sprintf("Enable Output Stream: %t", config.EnableOutputStream))
+	//Log("info", fmt.Sprintf("Output Stream Address: %s", config.OutputStreamAddr))
 	Log("info", "************* EVENTS CONFIG *************")
 	Log("info", fmt.Sprintf("Events MQTT Host: %s", config.Events.Mqtt.Host))
 	Log("info", fmt.Sprintf("Events MQTT Port: %d", config.Events.Mqtt.Port))
@@ -2087,18 +2088,36 @@ func processFrame(msg FrameMsg, imgLast *image.RGBA, ptime *prettyTimer.TimingSt
 		draw.Draw(rgba, rgba.Bounds(), msg.Frame, msg.Frame.Bounds().Min, draw.Src)
 	}
 
-    var rawBuf bytes.Buffer
-    if err := jpeg.Encode(&rawBuf, rgba, &jpeg.Options{Quality: 85}); err == nil {
-	   latestRawFrameMu.Lock()
-	   latestRawFrameJPEG = rawBuf.Bytes()
-	   latestRawFrameMu.Unlock()
-    }
+	latestRawFrameMu.RLock()
+	hasSeedFrame := len(latestRawFrameJPEG) > 0
+	latestRawFrameMu.RUnlock()
+
+	if activeStreamViewers.Load() > 0 || !hasSeedFrame {
+		var rawBuf bytes.Buffer
+		if err := jpeg.Encode(&rawBuf, rgba, &jpeg.Options{Quality: 85}); err == nil {
+			jpegBytes := rawBuf.Bytes()
+			latestRawFrameMu.Lock()
+			latestRawFrameJPEG = jpegBytes
+			latestRawFrameMu.Unlock()
+
+			if stream != nil && activeStreamViewers.Load() > 0 {
+				stream.UpdateJPEG(jpegBytes)
+			}
+		}
+	}
+
+    //var rawBuf bytes.Buffer
+    //if err := jpeg.Encode(&rawBuf, rgba, &jpeg.Options{Quality: 85}); err == nil {
+	//   latestRawFrameMu.Lock()
+	//   latestRawFrameJPEG = rawBuf.Bytes()
+	//   latestRawFrameMu.Unlock()
+    //}
 
 	handleMotion(msg.Frame, rgba, imgLast)
 
-	if globalConfig.EnableOutputStream {
-		streamImage(rgba, stream)
-	}
+	//if globalConfig.EnableOutputStream {
+	//	streamImage(rgba, stream)
+	//}
 
 	if imgLast == nil || imgLast.Bounds() != rgba.Bounds() {
 		imgLast = image.NewRGBA(rgba.Bounds())
@@ -2275,10 +2294,11 @@ func main() {
 	}
 
 	stream = mjpeg.NewStream()
-	if globalConfig.EnableOutputStream {
-		Log("debug", "Start Webcam Stream.....")
-		go startWebcamStream(stream)
-	}
+	firescrewServe.LiveStreamHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		activeStreamViewers.Add(1)
+		defer activeStreamViewers.Add(-1)
+		stream.ServeHTTP(w, r)
+	})
 
     firescrewServe.SetConfigPath(os.Args[1])
     firescrewServe.ReloadConfigFunc = reloadConfigFromDisk
@@ -2609,6 +2629,7 @@ func findObjectPosition(object TrackedObject) bool {
 	return false
 }
 
+/*
 func streamImage(img *image.RGBA, stream *mjpeg.Stream) {
 	// Draw ignore areas from IgnoreAreasClasses
 	if globalConfig.StreamDrawIgnoredAreas {
@@ -2716,20 +2737,37 @@ func streamImage(img *image.RGBA, stream *mjpeg.Stream) {
 	// Stream video over HTTP
 	stream.UpdateJPEG(buf.Bytes())
 }
-
 func startWebcamStream(stream *mjpeg.Stream) {
-	// start http server
-	http.Handle("/", stream)
+	mux := http.NewServeMux()
+	mux.Handle("/", stream)
 
 	server := &http.Server{
 		Addr:         globalConfig.OutputStreamAddr,
 		ReadTimeout:  60 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: 0,
+		Handler:      mux,
 	}
 
-	log.Fatal(server.ListenAndServe())
-}
+	var ln net.Listener
+	var err error
+	for attempt := 1; attempt <= 10; attempt++ {
+		ln, err = net.Listen("tcp", globalConfig.OutputStreamAddr)
+		if err == nil {
+			break
+		}
+		Log("warning", fmt.Sprintf("Port %s busy (attempt %d/10), retrying in 300ms...", globalConfig.OutputStreamAddr, attempt))
+		time.Sleep(300 * time.Millisecond)
+	}
+	if err != nil {
+		Log("error", fmt.Sprintf("Output stream server error: %v", err))
+		return
+	}
 
+	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		Log("error", fmt.Sprintf("Output stream server error: %v", err))
+	}
+}
+*/
 func establishConnection() error {
 	d := net.Dialer{}
 	var err error
@@ -3411,8 +3449,8 @@ func reloadConfigFromDisk(path string) (bool, error) {
 		oldCfg.HiResDeviceUrl != newCfg.HiResDeviceUrl ||
 		oldCfg.LoStreamParamBypass != newCfg.LoStreamParamBypass ||
 		oldCfg.HiStreamParamBypass != newCfg.HiStreamParamBypass ||
-		oldCfg.EnableOutputStream != newCfg.EnableOutputStream ||
-		oldCfg.OutputStreamAddr != newCfg.OutputStreamAddr ||
+		//oldCfg.EnableOutputStream != newCfg.EnableOutputStream ||
+		//oldCfg.OutputStreamAddr != newCfg.OutputStreamAddr ||
 		oldCfg.Video.WebUIAddr != newCfg.Video.WebUIAddr ||
 		oldCfg.Video.WebUIDir != newCfg.Video.WebUIDir ||
 		oldCfg.Video.LoStreamFrameDivisor != newCfg.Video.LoStreamFrameDivisor ||
@@ -3439,6 +3477,10 @@ func reloadConfigFromDisk(path string) (bool, error) {
 	if newCfg.PrintDebug == "" {
 		newCfg.PrintDebug = "error"
 	}
+
+	newCfg.Events.ScriptPath = normalizeScriptPath(newCfg.Events.ScriptPath)
+	newCfg.StatisticsScript = normalizeScriptPath(newCfg.StatisticsScript)
+	newCfg.Storage_Purge.PurgeRoutine = normalizeScriptPath(newCfg.Storage_Purge.PurgeRoutine)
 
 	globalConfig = newCfg
 	firescrewServe.SetLogLevel(string(newCfg.PrintDebug))

@@ -67,16 +67,16 @@
                             <small>Identifier attached to alerts, metadata, and search queries.</small>
                         </div>
                         <div class="form-group">
-                            <label>Log Level (printDebug)</label>
-                            <select data-path="printDebug">
-                                <option value="error">error (Minimal)</option>
-                                <option value="warning">warning</option>
-                                <option value="event">event</option>
-                                <option value="notice">notice</option>
-                                <option value="info">info (Standard)</option>
-                                <option value="debug">debug (Verbose)</option>
-                            </select>
-                            <small>Hot-reloads immediately without restarting.</small>
+                          <label>Log Level (printDebug)</label>
+                          <select data-path="printDebug">
+                            <option value="error">error (Errors only)</option>
+                            <option value="warning">warning</option>
+                            <option value="event">event</option>
+                            <option value="notice">notice</option>
+                            <option value="info">info (Standard)</option>
+                            <option value="debug">debug (All logs)</option>
+                          </select>
+                          <small>Hot-reloads immediately without restarting.</small>
                         </div>
                         <div class="form-group full-width">
                             <label>Low-Res RTSP Stream URL (deviceUrl)</label>
@@ -118,20 +118,20 @@
                         </div>
                         <div class="form-group">
                             <label>Recordings Folder (hiResPath)</label>
-                            <input type="text" data-path="video.hiResPath" placeholder="./rec/hi">
+                            <div class="input-with-btn">
+                                <input type="text" id="hiResPathInput" data-path="video.hiResPath" placeholder="./rec/hi">
+                                <button type="button" class="btn btn-secondary browse-btn" data-mode="dir" data-target="hiResPathInput" data-title="Select Recordings Folder">
+                                    <i class="fas fa-folder-open"></i> Browse
+                                </button>
+                            </div>
                         </div>
                         <div class="form-group">
                             <label>WebUI Listen Address</label>
                             <input type="text" data-path="video.webUIAddr" placeholder=":8080">
                         </div>
-                        <div class="form-group">
-                            <label>Live MJPEG Output Address</label>
-                            <input type="text" data-path="outputStreamAddr" placeholder=":8040">
-                        </div>
                         <div class="form-group checkbox-stack">
-                            <label><input type="checkbox" data-path="enableOutputStream"> Enable Live MJPEG Stream</label>
-                            <label><input type="checkbox" data-path="video.recodeTsToMp4"> Convert .ts clips to .mp4 after event</label>
-                            <label><input type="checkbox" data-path="video.onlyRemuxMp4"> Fast Remux Only (No CPU re-encode)</label>
+                          <label><input type="checkbox" data-path="video.recodeTsToMp4"> Convert .ts clips to .mp4 after event</label>
+                          <label><input type="checkbox" data-path="video.onlyRemuxMp4"> Fast Remux Only (No CPU re-encode)</label>
                         </div>
                     </div>
                 </div>
@@ -139,14 +139,15 @@
                 <!-- TAB 2: Motion & AI -->
                 <div id="tab-motion" class="tab-pane">
                     <div class="form-grid">
-                        <div class="form-group">
-                            <label>ONNX Model Name</label>
-                            <input type="text" data-path="motion.onnxModel" placeholder="yolo26s">
-                            <small>e.g., yolo26n, yolo26s, yolov8n (leave blank if using Python script).</small>
-                        </div>
-                        <div class="form-group">
-                            <label>Models Directory</label>
-                            <input type="text" data-path="motion.onnxModelsDir" placeholder="./Models/models.v26">
+                        <div class="form-group full-width">
+                          <label>ONNX Model</label>
+                          <div class="input-with-btn">
+                            <input type="text" id="onnxModelCombinedInput" placeholder="./Models/models.v26/yolo26s.onnx">
+                            <button type="button" id="browseOnnxModelBtn" class="btn btn-secondary browse-btn" data-mode="file" data-target="onnxModelCombinedInput" data-title="Select ONNX Model File">
+                              <i class="fas fa-folder-open"></i> Browse
+                            </button>
+                          </div>
+                          <small>Select the .onnx model file; its directory and model name are saved automatically.</small>
                         </div>
                         <div class="form-group">
                             <label>Run AI Every Nth Frame</label>
@@ -156,7 +157,7 @@
                         <div class="form-group">
                             <label>Min Confidence Threshold (0.0 - 1.0)</label>
                             <input type="number" step="0.01" min="0.1" max="1.0" data-path="motion.confidenceMinThreshold">
-                            <small>Recommended: 0.55 – 0.75. Hot-reloads immediately.</small>
+                            <small>Recommended: 0.55 â€“ 0.75. Hot-reloads immediately.</small>
                         </div>
                         <div class="form-group">
                             <label>Pixel Motion Area Threshold</label>
@@ -181,16 +182,28 @@
                             </div>
                             <small>Left: seconds saved before motion. Right: cooldown before ending clip.</small>
                         </div>
-                        <div class="form-group full-width">
-                            <label>Hardware Acceleration &amp; Device ID</label>
-                            <div class="hw-row">
-                                <label><input type="checkbox" data-path="motion.onnxEnableCuda"> CUDA (Nvidia)</label>
-                                <label><input type="checkbox" data-path="motion.onnxEnableDirectML"> DirectML (Win)</label>
-                                <label><input type="checkbox" data-path="motion.onnxEnableOpenVINO"> OpenVINO (Intel)</label>
-                                <label><input type="checkbox" data-path="motion.onnxEnableCoreMl"> CoreML (Mac)</label>
-                                <label><input type="checkbox" data-path="motion.onnxEnableWebGPU"> WebGPU</label>
-                                <input type="number" min="-2" data-path="motion.onnxGPUDeviceID" style="width: 90px;" title="GPU Device ID (-1 = AUTO)">
-                            </div>
+                        <div class="form-group">
+                            <label>Hardware Acceleration Backend</label>
+                            <select id="hwBackendSelect">
+                                <option value="cpu">CPU (Default)</option>
+                                <option value="cuda">CUDA (Nvidia GPU)</option>
+                                <option value="directml">DirectML (Windows GPU)</option>
+                                <option value="openvino">OpenVINO (Intel CPU/iGPU/NPU)</option>
+                                <option value="coreml">CoreML (Apple Silicon)</option>
+                                <option value="webgpu">WebGPU (Python Script Mode)</option>
+                            </select>
+                            <small>Select the inference backend matching your installed ONNX runtime.</small>
+                        </div>
+                        <div class="form-group">
+                            <label>GPU Device ID (onnxGPUDeviceID)</label>
+                            <select data-path="motion.onnxGPUDeviceID">
+                                <option value="-1">-1 (AUTO Detect - Recommended for OpenVINO)</option>
+                                <option value="-2">-2 (Force CPU in OpenVINO)</option>
+                                <option value="0">0 (Primary GPU / Device 0)</option>
+                                <option value="1">1 (Secondary GPU / Device 1)</option>
+                                <option value="2">2 (Device 2)</option>
+                            </select>
+                            <small>Device index used when GPU acceleration is enabled.</small>
                         </div>
                         <div class="form-group full-width">
                             <label>Target Detection Classes (Click to toggle)</label>
@@ -202,23 +215,29 @@
                 <!-- TAB 3: Visual Ignore Zones -->
                 <div id="tab-zones" class="tab-pane">
                     <div class="zone-toolbar">
+                        <button type="button" id="toggleLiveZoneBtn" class="btn btn-secondary">
+                            <i class="fas fa-video"></i> Live Stream Preview: OFF
+                        </button>
                         <button type="button" id="refreshSnapshotBtn" class="btn btn-secondary">
-                            <i class="fas fa-sync"></i> Refresh Live Frame
+                            <i class="fas fa-sync"></i> Refresh Frame
                         </button>
                         <button type="button" id="clearZonesBtn" class="btn btn-danger">
                             <i class="fas fa-trash"></i> Clear All Zones
                         </button>
-                        <label style="margin-left:10px;">
-                            <input type="checkbox" data-path="streamDrawIgnoredAreas"> Draw Ignore Boxes on Live Stream (:8040)
+                        <label style="margin-left:10px; cursor:pointer;">
+                          <input type="checkbox" id="showEditorZonesChk" checked> Show Zone Boxes
                         </label>
                         <span id="canvasResolutionBadge" class="badge">Resolution: --</span>
                     </div>
                     <p class="zone-hint">
-                        Click and drag on the camera image below to draw an ignore box. Click a box in the list to highlight, edit class filters, or delete it. Hot-reloads immediately on save.
+                        Click and drag on the image to draw a box, or click an existing box to move/resize it. Toggle <strong>Live Stream Preview</strong> to watch real-time motion while adjusting zones.
                     </p>
                     <div class="zone-workspace">
                         <div class="canvas-wrapper">
-                            <canvas id="zoneCanvas" width="640" height="480"></canvas>
+                            <div class="canvas-stage">
+                                <img id="zoneLiveImg" alt="Live camera stream" style="display:none;">
+                                <canvas id="zoneCanvas" width="640" height="480"></canvas>
+                            </div>
                         </div>
                         <div class="zone-sidebar">
                             <h4>Configured Ignore Zones (<span id="zoneCount">0</span>)</h4>
@@ -265,11 +284,23 @@
                         </div>
                         <div class="form-group">
                             <label>Target Folder (Optional)</label>
-                            <input type="text" data-path="purge.targetFolder" placeholder="Defaults to video.hiResPath">
+                            <div class="input-with-btn">
+                                <input type="text" id="purgeTargetFolderInput" data-path="purge.targetFolder" placeholder="Defaults to video.hiResPath">
+                                <button type="button" class="btn btn-secondary browse-btn" data-mode="dir" data-target="purgeTargetFolderInput" data-title="Select Purge Target Folder">
+                                    <i class="fas fa-folder-open"></i> Browse
+                                </button>
+                            </div>
+                            <small>Leave blank to automatically use video.hiResPath.</small>
                         </div>
                         <div class="form-group">
                             <label>External Purge Script (Optional)</label>
-                            <input type="text" data-path="purge.purgeRoutine" placeholder="./Scripts/Purge_Routine.xx">
+                            <div class="input-with-btn">
+                                <input type="text" id="purgeRoutineInput" data-path="purge.purgeRoutine" placeholder="./Scripts/Purge_Routine.xx">
+                                <button type="button" class="btn btn-secondary browse-btn" data-mode="script" data-target="purgeRoutineInput" data-title="Select Purge Script">
+                                    <i class="fas fa-file-code"></i> Browse
+                                </button>
+                            </div>
+                            <small>Selecting .ps1 or .sh saves as .xx so it works cross-platform.</small>
                         </div>
                     </div>
                 </div>
@@ -287,8 +318,13 @@
                         </div>
                         <div class="form-group full-width">
                             <label>Event Handler Script Path</label>
-                            <input type="text" data-path="events.scriptPath" placeholder="./Scripts/eventHandler.xx">
-                            <small>Use .xx to auto-select .ps1 on Windows or .sh on Linux/macOS.</small>
+                            <div class="input-with-btn">
+                                <input type="text" id="eventScriptInput" data-path="events.scriptPath" placeholder="./Scripts/eventHandler.xx">
+                                <button type="button" class="btn btn-secondary browse-btn" data-mode="script" data-target="eventScriptInput" data-title="Select Event Handler Script">
+                                    <i class="fas fa-file-code"></i> Browse
+                                </button>
+                            </div>
+                            <small>Selecting .ps1 or .sh saves as .xx to auto-select .ps1 on Windows or .sh on Linux/macOS.</small>
                         </div>
                         <div class="form-group">
                             <label>MQTT Broker Host</label>
@@ -363,8 +399,24 @@
         </div>
     </div>
 
+    <!-- Server File / Folder Browser Modal -->
+    <div id="fsBrowserModal" class="modal" style="z-index: 20;">
+        <div class="modal-content" style="max-width: 560px; text-align: left; align-items: stretch; color: #e6edf3;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #444; padding-bottom:8px; margin-bottom:10px;">
+                <h3 id="fsBrowserTitle" style="margin:0; font-size:1.05rem;">Select Folder</h3>
+                <span id="closeFsBrowserBtn" class="close-inline">&times;</span>
+            </div>
+            <div style="display:flex; gap:6px; margin-bottom:10px;">
+                <button type="button" id="fsUpBtn" class="btn btn-secondary" title="Parent Folder"><i class="fas fa-level-up-alt"></i> Up</button>
+                <input type="text" id="fsCurrentPath" readonly style="flex:1; background:#181818; border:1px solid #444; color:#aaa; padding:6px 8px; border-radius:4px; font-family:monospace; font-size:0.82rem;">
+                <button type="button" id="fsSelectDirBtn" class="btn btn-primary">Select This Folder</button>
+            </div>
+            <div id="fsEntryList" style="max-height:300px; overflow-y:auto; background:#181818; border:1px solid #444; border-radius:4px; padding:6px;"></div>
+        </div>
+    </div>
+
     <script src="./static/main.js"></script>
-    <script src="https://jsdelivr.net"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
 </body>
 
 </html>

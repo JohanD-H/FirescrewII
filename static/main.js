@@ -224,6 +224,53 @@ function createImageElement(snapshot, item) {
 
 let tsPlayer = null;
 
+let isLiveZonePreview = false;
+
+function setLiveZonePreview(enabled) {
+    const btn = document.getElementById('toggleLiveZoneBtn');
+    const liveImg = document.getElementById('zoneLiveImg');
+    const stage = document.querySelector('.canvas-stage');
+    const badge = document.getElementById('canvasResolutionBadge');
+    if (!btn || !liveImg || !stage) return;
+
+    isLiveZonePreview = enabled;
+
+    if (enabled) {
+        btn.className = 'btn btn-primary';
+        btn.innerHTML = '<i class="fas fa-video"></i> Live Stream Preview: ON';
+        stage.classList.add('live-mode');
+        liveImg.style.display = 'block';
+        badge.textContent = 'Connecting live stream...';
+
+        liveImg.onload = function () {
+            if (liveImg.naturalWidth > 0 && liveImg.naturalHeight > 0) {
+                zoneCanvas.width = liveImg.naturalWidth;
+                zoneCanvas.height = liveImg.naturalHeight;
+                badge.textContent = `Live Stream: ${zoneCanvas.width} × ${zoneCanvas.height}`;
+                drawZoneCanvas();
+            }
+        };
+        liveImg.onerror = function () {
+            badge.textContent = 'Live stream unavailable (waiting for camera frames)';
+            setLiveZonePreview(false);
+        };
+        liveImg.src = '/api/stream?t=' + Date.now();
+    } else {
+        btn.className = 'btn btn-secondary';
+        btn.innerHTML = '<i class="fas fa-video"></i> Live Stream Preview: OFF';
+        stage.classList.remove('live-mode');
+        liveImg.style.display = 'none';
+        liveImg.onload = null;
+        liveImg.onerror = null;
+        liveImg.removeAttribute('src'); // Immediately closes the MJPEG HTTP connection
+        loadLiveFrameForZones();
+    }
+}
+
+document.getElementById('toggleLiveZoneBtn').addEventListener('click', () => {
+    setLiveZonePreview(!isLiveZonePreview);
+});
+
 function destroyTsPlayer() {
     if (tsPlayer) {
         try {
@@ -243,8 +290,8 @@ function updateStatusBar(totalSnapshots, totalSeries) {
     if (!statusBar) {
         statusBar = document.createElement('div');
         statusBar.id = 'statusBar';
-        const promptInput = document.getElementById('promptInput');
-        promptInput.insertAdjacentElement('afterend', statusBar);
+        const anchor = document.querySelector('.top-bar') || document.getElementById('promptInput');
+        anchor.insertAdjacentElement('afterend', statusBar);
     }
 
     if (totalSnapshots === 0) {
@@ -662,12 +709,22 @@ function populateFormFromConfig() {
         const val = getNestedValue(activeConfig, path);
         if (el.type === 'checkbox') {
             el.checked = Boolean(val);
+        } else if (path === 'printDebug') {
+            if (val === true) el.value = 'debug';
+            else if (val === false || !val) el.value = 'error';
+            else el.value = String(val).toLowerCase().trim();
         } else if (val !== undefined && val !== null) {
             el.value = val;
         } else {
             el.value = '';
         }
     });
+
+    const mDir = getNestedValue(activeConfig, 'motion.onnxModelsDir') || '';
+    const mName = getNestedValue(activeConfig, 'motion.onnxModel') || '';
+    document.getElementById('onnxModelCombinedInput').value = mName
+        ? (mDir ? `${mDir.replace(/\/+$/, '')}/${mName}.onnx` : `${mName}.onnx`)
+        : '';
 
     // Populate COCO class chips
     const picker = document.getElementById('classPickerContainer');
@@ -681,11 +738,21 @@ function populateFormFromConfig() {
         chip.className = 'class-chip' + (selectedClasses.includes(cls) ? ' selected' : '');
         chip.innerHTML = `<i class="${getObjectIcon(cls)}"></i> ${cls}`;
         chip.addEventListener('click', () => {
-            chip.classList.toggle('selected');
-            syncFormToConfig();
+          chip.classList.toggle('selected');
+          syncFormToConfig();
+           markConfigDirty();
         });
         picker.appendChild(chip);
     });
+
+    const m = activeConfig.motion || {};
+    let backend = 'cpu';
+    if (m.onnxEnableCuda) backend = 'cuda';
+    else if (m.onnxEnableDirectML) backend = 'directml';
+    else if (m.onnxEnableOpenVINO) backend = 'openvino';
+    else if (m.onnxEnableCoreMl) backend = 'coreml';
+    else if (m.onnxEnableWebGPU) backend = 'webgpu';
+    document.getElementById('hwBackendSelect').value = backend;
 
     // Sync Raw JSON tab
     document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
@@ -700,6 +767,8 @@ function syncFormToConfig() {
         let val;
         if (el.type === 'checkbox') {
             val = el.checked;
+        } else if (el.type === 'number'  || path === 'motion.onnxGPUDeviceID') {
+            val = Number(el.value);
         } else if (el.type === 'number') {
             val = el.value === '' ? 0 : Number(el.value);
         } else {
@@ -708,9 +777,28 @@ function syncFormToConfig() {
         setNestedValue(activeConfig, path, val);
     });
 
+    const combined = document.getElementById('onnxModelCombinedInput').value.trim().replace(/\\/g, '/');
+    if (combined) {
+        const lastSlash = combined.lastIndexOf('/');
+        const dirPart = lastSlash >= 0 ? combined.substring(0, lastSlash) : './models';
+        const filePart = lastSlash >= 0 ? combined.substring(lastSlash + 1) : combined;
+        setNestedValue(activeConfig, 'motion.onnxModelsDir', dirPart);
+        setNestedValue(activeConfig, 'motion.onnxModel', filePart.replace(/\.onnx$/i, ''));
+    } else {
+        setNestedValue(activeConfig, 'motion.onnxModelsDir', '');
+        setNestedValue(activeConfig, 'motion.onnxModel', '');
+    }
+
     const chosenClasses = Array.from(document.querySelectorAll('#classPickerContainer .class-chip.selected'))
         .map(el => el.textContent.trim());
     setNestedValue(activeConfig, 'motion.lookForClasses', chosenClasses);
+
+    const backend = document.getElementById('hwBackendSelect').value;
+    setNestedValue(activeConfig, 'motion.onnxEnableCuda', backend === 'cuda');
+    setNestedValue(activeConfig, 'motion.onnxEnableDirectML', backend === 'directml');
+    setNestedValue(activeConfig, 'motion.onnxEnableOpenVINO', backend === 'openvino');
+    setNestedValue(activeConfig, 'motion.onnxEnableCoreMl', backend === 'coreml');
+    setNestedValue(activeConfig, 'motion.onnxEnableWebGPU', backend === 'webgpu');
 
     document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
 }
@@ -719,8 +807,12 @@ function syncFormToConfig() {
 document.querySelectorAll('#configBody [data-path]').forEach(el => {
     el.addEventListener('change', () => {
         syncFormToConfig();
-        if (el.dataset.path === 'streamDrawIgnoredAreas') drawZoneCanvas();
+        markConfigDirty();
     });
+});
+
+document.getElementById('showEditorZonesChk').addEventListener('change', () => {
+    drawZoneCanvas();
 });
 
 // Tab switching
@@ -767,7 +859,7 @@ function loadLiveFrameForZones() {
     zoneBgImage.onload = function () {
         zoneCanvas.width = zoneBgImage.naturalWidth || 640;
         zoneCanvas.height = zoneBgImage.naturalHeight || 480;
-        badge.textContent = `Lo-Res Frame: ${zoneCanvas.width} � ${zoneCanvas.height}`;
+        badge.textContent = `Lo-Res Frame: ${zoneCanvas.width} × ${zoneCanvas.height}`;
         drawZoneCanvas();
     };
     zoneBgImage.onerror = function () {
@@ -775,7 +867,7 @@ function loadLiveFrameForZones() {
         const h = getNestedValue(activeConfig, 'loStreamParamBypass.height') || 480;
         zoneCanvas.width = w;
         zoneCanvas.height = h;
-        badge.textContent = `No Live Frame (Canvas: ${w} � ${h})`;
+        badge.textContent = `No Live Frame (Canvas: ${w} × ${h})`;
         drawZoneCanvas();
     };
     zoneBgImage.src = '/api/snapshot?t=' + Date.now();
@@ -837,43 +929,49 @@ function drawZoneCanvas() {
     if (!zoneCtx) return;
     zoneCtx.clearRect(0, 0, zoneCanvas.width, zoneCanvas.height);
 
-    if (zoneBgImage.complete && zoneBgImage.naturalWidth > 0) {
-        zoneCtx.drawImage(zoneBgImage, 0, 0, zoneCanvas.width, zoneCanvas.height);
-    } else {
-        zoneCtx.fillStyle = '#181818';
-        zoneCtx.fillRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+    if (!isLiveZonePreview) {
+        if (zoneBgImage.complete && zoneBgImage.naturalWidth > 0) {
+            zoneCtx.drawImage(zoneBgImage, 0, 0, zoneCanvas.width, zoneCanvas.height);
+        } else {
+            zoneCtx.fillStyle = '#181818';
+            zoneCtx.fillRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+        }
     }
 
-    const zones = activeConfig.ignoreAreasClasses || new Array();
-    zones.forEach((z, idx) => {
-        const r = parseZoneCoords(z.coordinates);
-        if (r.left === 0 && r.top === 0 && r.right === 0 && r.bottom === 0) return;
+    const showZonesChk = document.getElementById('showEditorZonesChk');
+    const showZones = !showZonesChk || showZonesChk.checked;
 
-        const isSelected = idx === selectedZoneIndex;
-        zoneCtx.fillStyle = isSelected ? 'rgba(255, 152, 0, 0.35)' : 'rgba(244, 67, 54, 0.28)';
-        zoneCtx.strokeStyle = isSelected ? '#ff9800' : '#ff3d00';
-        zoneCtx.lineWidth = isSelected ? 2 : 2;
+    if (showZones) {
+        const zones = activeConfig.ignoreAreasClasses || new Array();
+        zones.forEach((z, idx) => {
+            const r = parseZoneCoords(z.coordinates);
+            if (r.left === 0 && r.top === 0 && r.right === 0 && r.bottom === 0) return;
 
-        zoneCtx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
-        zoneCtx.strokeRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            const isSelected = idx === selectedZoneIndex;
+            zoneCtx.fillStyle = isSelected ? 'rgba(255, 152, 0, 0.35)' : 'rgba(244, 67, 54, 0.28)';
+            zoneCtx.strokeStyle = isSelected ? '#ff9800' : '#ff3d00';
+            zoneCtx.lineWidth = 2;
 
-        zoneCtx.fillStyle = '#fff';
-        zoneCtx.font = 'bold 12px Arial';
-        zoneCtx.fillText(z.name || `B${idx + 1}`, r.left + 5, r.top + 14);
+            zoneCtx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            zoneCtx.strokeRect(r.left, r.top, r.right - r.left, r.bottom - r.top);
 
-        // Draw 8 resize handles on the currently selected box
-        if (isSelected) {
-            const handles = getHandlesForRect(r);
-            const half = HANDLE_SIZE / 2;
-            Object.values(handles).forEach(h => {
-                zoneCtx.fillStyle = '#ffffff';
-                zoneCtx.strokeStyle = '#ff9800';
-                zoneCtx.lineWidth = 1.5;
-                zoneCtx.fillRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
-                zoneCtx.strokeRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
-            });
-        }
-    });
+            zoneCtx.fillStyle = '#fff';
+            zoneCtx.font = 'bold 12px Arial';
+            zoneCtx.fillText(z.name || `B${idx + 1}`, r.left + 5, r.top + 14);
+
+            if (isSelected) {
+                const handles = getHandlesForRect(r);
+                const half = HANDLE_SIZE / 2;
+                Object.values(handles).forEach(h => {
+                    zoneCtx.fillStyle = '#ffffff';
+                    zoneCtx.strokeStyle = '#ff9800';
+                    zoneCtx.lineWidth = 1.5;
+                    zoneCtx.fillRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
+                    zoneCtx.strokeRect(h.x - half, h.y - half, HANDLE_SIZE, HANDLE_SIZE);
+                });
+            }
+        });
+    }
 
     // Active drag preview when drawing a brand-new box
     if (zoneAction === 'draw') {
@@ -1005,6 +1103,7 @@ if (zoneCanvas) {
 
         if (zoneAction === 'draw' || zoneAction === 'move' || zoneAction === 'resize') {
             document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
+            markConfigDirty();
         }
 
         zoneAction = null;
@@ -1022,47 +1121,6 @@ function getCanvasCoords(evt) {
         x: Math.max(0, Math.min(zoneCanvas.width, Math.round((evt.clientX - rect.left) * scaleX))),
         y: Math.max(0, Math.min(zoneCanvas.height, Math.round((evt.clientY - rect.top) * scaleY)))
     };
-}
-
-if (zoneCanvas) {
-    zoneCanvas.addEventListener('mousedown', (e) => {
-        isDrawingZone = true;
-        dragStart = getCanvasCoords(e);
-        dragCurrent = { ...dragStart };
-    });
-
-    zoneCanvas.addEventListener('mousemove', (e) => {
-        if (!isDrawingZone) return;
-        dragCurrent = getCanvasCoords(e);
-        drawZoneCanvas();
-    });
-
-    window.addEventListener('mouseup', () => {
-        if (!isDrawingZone) return;
-        isDrawingZone = false;
-
-        const left = Math.min(dragStart.x, dragCurrent.x);
-        const right = Math.max(dragStart.x, dragCurrent.x);
-        const top = Math.min(dragStart.y, dragCurrent.y);
-        const bottom = Math.max(dragStart.y, dragCurrent.y);
-
-        // Ignore accidental tiny clicks (< 5px)
-        if ((right - left) >= 5 && (bottom - top) >= 5) {
-            if (!Array.isArray(activeConfig.ignoreAreasClasses)) {
-                activeConfig.ignoreAreasClasses = new Array();
-            }
-            const nextNum = activeConfig.ignoreAreasClasses.length + 1;
-            activeConfig.ignoreAreasClasses.push({
-                name: `B${nextNum}`,
-                class: new Array(),
-                coordinates: `${top},${bottom},${left},${right}`
-            });
-            selectedZoneIndex = activeConfig.ignoreAreasClasses.length - 1;
-            renderZoneList();
-            document.getElementById('rawJsonEditor').value = JSON.stringify(activeConfig, null, 2);
-        }
-        drawZoneCanvas();
-    });
 }
 
 function renderZoneList() {
@@ -1164,6 +1222,7 @@ document.getElementById('openSettingsBtn').addEventListener('click', () => {
                 return;
             }
             activeConfig = data;
+            hasUnsavedChanges = false;
             populateFormFromConfig();
             setConfigStatus('Loaded', 'ok');
             if (document.getElementById('tab-zones').classList.contains('active')) {
@@ -1176,6 +1235,7 @@ document.getElementById('openSettingsBtn').addEventListener('click', () => {
 document.getElementById('closeConfigBtn').addEventListener('click', () => {
     configModal.style.display = 'none';
     document.body.style.overflow = '';
+    if (isLiveZonePreview) setLiveZonePreview(false);
 });
 
 document.getElementById('saveConfigBtn').addEventListener('click', () => {
@@ -1201,6 +1261,8 @@ document.getElementById('saveConfigBtn').addEventListener('click', () => {
             if (!res.success) {
                 setConfigStatus(res.error || 'Save failed', 'err');
                 return;
+            } else {
+              hasUnsavedChanges = false;
             }
             if (res.restartRequired) {
                 setConfigStatus('Saved! Stream/AI changes require a restart.', 'warn');
@@ -1225,6 +1287,13 @@ document.getElementById('restartServerBtn').addEventListener('click', () => {
             setTimeout(() => location.reload(), 2500);
         });
 });
+
+let hasUnsavedChanges = false;
+
+function markConfigDirty() {
+    hasUnsavedChanges = true;
+    setConfigStatus('Unsaved changes — click Save Changes', 'warn');
+}
 
 // ============================================================================
 // LIVE CONSOLE LOG VIEWER
@@ -1337,5 +1406,131 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
         } else {
             stopLogPolling();
         }
+
+        if (btn.dataset.tab !== 'tab-zones' && isLiveZonePreview) {
+            setLiveZonePreview(false);
+        }
     });
+});
+
+// Listen for input changes on all bound fields
+document.querySelectorAll('#configBody [data-path]').forEach(el => {
+    el.addEventListener('change', () => {
+        syncFormToConfig();
+        markConfigDirty();
+    });
+});
+
+document.getElementById('rawJsonEditor').addEventListener('input', markConfigDirty);
+
+// ============================================================================
+// SERVER FILE & FOLDER BROWSER (Models Directory & ONNX Model)
+// ============================================================================
+
+let fsBrowserMode = 'dir'; // 'dir' | 'file' | 'script'
+let fsTargetInputId = null;
+let fsParentPath = '';
+
+function openFsBrowser(mode, targetInputId, titleText) {
+    fsBrowserMode = mode;
+    fsTargetInputId = targetInputId;
+
+    const modalEl = document.getElementById('fsBrowserModal');
+    const titleEl = document.getElementById('fsBrowserTitle');
+    const selectDirBtn = document.getElementById('fsSelectDirBtn');
+    const targetInput = document.getElementById(targetInputId);
+
+    titleEl.textContent = titleText || (mode === 'dir' ? 'Select Folder' : 'Select File');
+    selectDirBtn.style.display = mode === 'dir' ? 'inline-flex' : 'none';
+    modalEl.style.display = 'block';
+
+    let startPath = targetInput ? targetInput.value.trim() : '';
+    if (!startPath && targetInputId === 'purgeTargetFolderInput') {
+        startPath = getNestedValue(activeConfig, 'video.hiResPath') || '.';
+    }
+    loadFsDirectory(startPath || '.');
+}
+
+function applyFsSelection(chosenPath) {
+    const targetInput = document.getElementById(fsTargetInputId);
+    if (!targetInput) return;
+
+    let finalPath = chosenPath;
+    // Normalize .ps1 / .sh to .xx so saved config works on both Windows and Linux/macOS
+    if (fsBrowserMode === 'script') {
+        finalPath = finalPath.replace(/\.(ps1|sh)$/i, '.xx');
+    }
+
+    targetInput.value = finalPath;
+    syncFormToConfig();
+    markConfigDirty();
+    document.getElementById('fsBrowserModal').style.display = 'none';
+}
+
+function loadFsDirectory(targetPath) {
+    const listEl = document.getElementById('fsEntryList');
+    listEl.innerHTML = '<div style="padding:8px; color:#888;">Loading...</div>';
+
+    fetch(`/api/browse?mode=${fsBrowserMode}&path=${encodeURIComponent(targetPath)}`)
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success) {
+                listEl.innerHTML = `<div style="padding:8px; color:#ef5350;">${data.error}</div>`;
+                return;
+            }
+            document.getElementById('fsCurrentPath').value = data.current;
+            fsParentPath = data.parent;
+            listEl.innerHTML = '';
+
+            const items = data.items || new Array();
+            if (items.length === 0) {
+                listEl.innerHTML = '<div style="padding:8px; color:#888;">No matching folders or files here.</div>';
+                return;
+            }
+
+            items.forEach(item => {
+                const row = document.createElement('div');
+                row.className = 'fs-row';
+                const icon = item.isDir ? 'fas fa-folder' : (fsBrowserMode === 'script' ? 'fas fa-terminal' : 'fas fa-cube');
+                const color = item.isDir ? '#ffb74d' : '#64b5f6';
+                row.innerHTML = `<i class="${icon}" style="color:${color}; width:16px;"></i> <span>${item.name}</span>`;
+
+                row.addEventListener('click', () => {
+                    if (item.isDir) {
+                        loadFsDirectory(item.path);
+                    } else {
+                        applyFsSelection(item.path);
+                    }
+                });
+
+                listEl.appendChild(row);
+            });
+        })
+        .catch(err => {
+            listEl.innerHTML = `<div style="padding:8px; color:#ef5350;">Browse error: ${err}</div>`;
+        });
+}
+
+// Wire all .browse-btn buttons in one loop
+document.querySelectorAll('.browse-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        openFsBrowser(btn.dataset.mode, btn.dataset.target, btn.dataset.title);
+    });
+});
+
+document.getElementById('fsUpBtn').addEventListener('click', () => {
+    if (fsParentPath) loadFsDirectory(fsParentPath);
+});
+
+document.getElementById('fsSelectDirBtn').addEventListener('click', () => {
+    applyFsSelection(document.getElementById('fsCurrentPath').value);
+});
+
+document.getElementById('closeFsBrowserBtn').addEventListener('click', () => {
+    document.getElementById('fsBrowserModal').style.display = 'none';
+});
+
+document.getElementById('hwBackendSelect').addEventListener('change', () => {
+    syncFormToConfig();
+    markConfigDirty();
 });
