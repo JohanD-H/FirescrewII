@@ -1366,6 +1366,23 @@ document.getElementById('restartServerBtn').addEventListener('click', () => {
         });
 });
 
+document.getElementById('shutdownServerBtn').addEventListener('click', () => {
+    if (!confirm('Shut down Firescrew completely? Recording and detection will stop until you start it again manually.')) {
+        return;
+    }
+    setConfigStatus('Shutting down server...', 'err');
+    fetch('/api/shutdown', { method: 'POST' })
+        .then(() => {
+            setConfigStatus('Server stopped. You can close this tab.', 'err');
+            document.getElementById('shutdownServerBtn').disabled = true;
+            document.getElementById('restartServerBtn').disabled = true;
+            document.getElementById('saveConfigBtn').disabled = true;
+        })
+        .catch(() => {
+            setConfigStatus('Server stopped.', 'err');
+        });
+});
+
 let hasUnsavedChanges = false;
 
 function markConfigDirty() {

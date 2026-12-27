@@ -78,6 +78,7 @@ var configFilePath string
 var GetLiveSnapshotFunc func() ([]byte, error)
 var ReloadConfigFunc func(path string) (restartRequired bool, err error)
 var RestartProcessFunc func() error
+var ShutdownProcessFunc func() error
 
 type LogEntry struct {
 	Timestamp string `json:"timestamp"`
@@ -1052,6 +1053,33 @@ func DetectOSWeekStartDay() string {
 	return "sunday"
 }
 
+// POST /api/shutdown -> triggers clean process exit
+func shutdownHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if ShutdownProcessFunc == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]any{
+			"success": false,
+			"error":   "Process shutdown is not available in this mode.",
+		})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]any{"success": true})
+
+	go func() {
+		time.Sleep(350 * time.Millisecond)
+		if err := ShutdownProcessFunc(); err != nil {
+			Log("error", fmt.Sprintf("Failed to shut down process: %v", err))
+		}
+	}()
+}
+
 func Serve(path string, addr string, webUIDir ...string) error {
 	weekStartDay = DetectOSWeekStartDay()
 
@@ -1094,6 +1122,7 @@ func Serve(path string, addr string, webUIDir ...string) error {
 	mux.HandleFunc("/api/snapshot", snapshotHandler)
 	mux.HandleFunc("/api/restart", restartHandler)
 	mux.HandleFunc("/api/logs", logsHandler)
+    mux.HandleFunc("/api/shutdown", shutdownHandler)
 	mux.HandleFunc("/api/stream", func(w http.ResponseWriter, r *http.Request) {
 		if LiveStreamHandler == nil {
 			http.Error(w, "Live output stream is disabled in configuration", http.StatusServiceUnavailable)

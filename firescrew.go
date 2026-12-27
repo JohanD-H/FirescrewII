@@ -1750,6 +1750,8 @@ func handleCLIFlags() bool {
 		if len(os.Args) < 4 {
 			fmt.Fprintf(os.Stderr, "Not enough arguments provided\n")
 			fmt.Fprintf(os.Stderr, "Usage: firescrew -s [path] [addr] [optional: configfile]\n")
+            firescrewServe.ShutdownProcessFunc = shutdownSelf
+
 			return true
 		}
 
@@ -2303,6 +2305,8 @@ func main() {
     firescrewServe.SetConfigPath(os.Args[1])
     firescrewServe.ReloadConfigFunc = reloadConfigFromDisk
     firescrewServe.RestartProcessFunc = restartSelf
+    firescrewServe.ShutdownProcessFunc = shutdownSelf
+
     firescrewServe.GetLiveSnapshotFunc = func() ([]byte, error) {
         latestRawFrameMu.RLock()
         defer latestRawFrameMu.RUnlock()
@@ -3505,6 +3509,16 @@ func restartSelf() error {
 	cmd.Stdin = os.Stdin
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	os.Exit(0)
+	return nil
+}
+
+func shutdownSelf() error {
+	Log("notice", "Shutting down Firescrew process via WebUI...")
+	if runtimeConfig.MotionTriggered {
+		endMotionEvent()
+		time.Sleep(300 * time.Millisecond)
 	}
 	os.Exit(0)
 	return nil
