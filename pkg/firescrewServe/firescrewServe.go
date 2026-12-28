@@ -19,9 +19,6 @@ import (
 	"github.com/tj/go-naturaldate"
 )
 
-/* //go:embed static/*
-var staticFiles embed.FS
-*/
 var mediaPath string
 var weekStartDay string
 
@@ -586,26 +583,6 @@ func ParseDateRangePrompt(prompt string) (time.Time, time.Time, error) {
 		}
 	}
    
-    /*
-	if matches == nil {
-		// Try to use basetime to atleast give full day range
-		baseTime, err := parseSingleDateString(prompt)
-		if err != nil {
-			return time.Time{}, time.Time{}, err
-		}
-
-		if baseTime.Hour() == 0 && baseTime.Minute() == 0 {
-			tStart := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), 0, 0, 0, 0, baseTime.Location())
-			tEnd := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), 23, 59, 59, 999999999, baseTime.Location())
-			return tStart, tEnd, nil
-		} else { 
-			tStart := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), baseTime.Hour(), baseTime.Minute(), 0, 0, baseTime.Location())
-			tEnd := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), baseTime.Hour()+1, baseTime.Minute(), 0, 0, baseTime.Location())
-			return tStart, tEnd, nil
-		}
-	}
-    */
-
     // Explicitly log the groups
     Log("debug", fmt.Sprintf("Full Match: %s", matches[0]))
     Log("debug", fmt.Sprintf("Operator 1: %s", matches[1]))
@@ -673,55 +650,6 @@ func parseSingleDateString(dateStr string) (time.Time, error) {
 	// If none of the strict formats match, safely hand off to the natural language parsing library!
 	return naturaldate.Parse(dateStr, time.Now())
 }
-
-/*
-func ParseDateRangePrompt(prompt string) (time.Time, time.Time, error) {
-	// Regular expression to match "from ... to ..." or "between ... and ..."
-	re := regexp.MustCompile(`(?i)(from|between)\s+(.*?)\s+(to|and)\s+(.*)`)
-	matches := re.FindStringSubmatch(prompt)
-	if matches == nil {
-		// Try to use basetime to atleast give full day range
-		baseTime, err := naturaldate.Parse(prompt, time.Now())
-		if err != nil {
-			return time.Time{}, time.Time{}, err
-		}
-
-		// If baseTime hour/minute set to 00 then set tStart to 00:00:00 and tEnd to 23:59:59
-		if baseTime.Hour() == 0 && baseTime.Minute() == 0 {
-			tStart := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), 0, 0, 0, 0, baseTime.Location())
-			tEnd := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), 23, 59, 59, 999999999, baseTime.Location())
-			return tStart, tEnd, nil
-		} else { // Use HH:MM from basetime as start time, endTime should be +1 hour
-			tStart := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), baseTime.Hour(), baseTime.Minute(), 0, 0, baseTime.Location())
-			tEnd := time.Date(baseTime.Year(), baseTime.Month(), baseTime.Day(), baseTime.Hour()+1, baseTime.Minute(), 0, 0, baseTime.Location())
-			return tStart, tEnd, nil
-		}
-	}
-
-	//fmt.Printf("matches: %v\n", matches)
-    log("debug", fmt.Sprintf("matches: %v\n", matches))
-
-	// Extract the start and end time strings
-	startStr := matches[2]
-	endStr := matches[4]
-
-	// fmt.Printf("startStr: %s\n", startStr)
-	// fmt.Printf("endStr: %s\n", endStr)
-    log("debug", fmt.Sprintf("startStr: %s, endStr: %s\n", startStr, endStr))
-
-	// Parse the start and end times
-	tStart, err := naturaldate.Parse(startStr, time.Now())
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-	tEnd, err := naturaldate.Parse(endStr, time.Now())
-	if err != nil {
-		return time.Time{}, time.Time{}, err
-	}
-
-	return tStart, tEnd, nil
-}
-*/
 
 func promptHandler(w http.ResponseWriter, r *http.Request) {
 	type Tag struct {
@@ -1210,7 +1138,3 @@ func browseHandler(w http.ResponseWriter, r *http.Request) {
 		"items":   items,
 	})
 }
-
-// func main() {
-// 	Serve("../../rec/hi", ":8080")
-// }

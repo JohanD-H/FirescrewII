@@ -6,10 +6,10 @@
 benchmark/Data
 Configs
 doc
+dist
 docker/
 extras
 lib/
-lib.old/
 legacy
 models*/
 rec
@@ -27,6 +27,7 @@ demoStream/samples/test*
 *.tflite
 *.txt
 *.tar
+*.yml
 *.zip
 *.7z
 firescrew

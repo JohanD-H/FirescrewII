@@ -39,7 +39,7 @@ import (
 	"time"
 
 	"github.com/8ff/firescrew/pkg/firescrewServe"
-	"github.com/8ff/tuna"
+//	"github.com/8ff/tuna"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/goki/freetype"
 	"github.com/goki/freetype/truetype"
@@ -134,10 +134,7 @@ type Config struct {
 	PixelMotionAreaThreshold      float64           `json:"pixelMotionAreaThreshold"`
 	ObjectCenterMovementThreshold float64           `json:"objectCenterMovementThreshold"`
 	ObjectAreaThreshold           float64           `json:"objectAreaThreshold"`
-//	StreamDrawIgnoredAreas        bool              `json:"streamDrawIgnoredAreas"`
 	IgnoreAreasClasses            []IgnoreAreaClass `json:"ignoreAreasClasses"`
-//	EnableOutputStream            bool              `json:"enableOutputStream"`
-//	OutputStreamAddr              string            `json:"outputStreamAddr"`
 	Motion                        struct {
         EveryNthFrame             FlexInt           `json:"everyNthFrame"`
 		OnnxModel                 string            `json:"onnxModel"`
@@ -837,7 +834,6 @@ func readConfig(path string) Config {
 		config.Motion.OnnxLibDir = "lib"
 	}
     
-    // Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	// Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	if config.Events.ScriptPath != "" {
 		config.Events.ScriptPath = normalizeScriptPath(config.Events.ScriptPath)
@@ -934,7 +930,6 @@ func readConfig(path string) Config {
 		config.Storage_Purge.TargetFolder = config.Video.HiResPath
 	}
 
-	// Automatically match purgeRoutine extension to host OS (.ps1 on Windows, .sh on Linux/macOS)
 	// Automatically match script extension to the host OS (.ps1 on Windows, .sh on Linux/macOS)
 	if config.Storage_Purge.PurgeRoutine != "" {
 		config.Storage_Purge.PurgeRoutine = normalizeScriptPath(config.Storage_Purge.PurgeRoutine)
@@ -1094,9 +1089,6 @@ func readConfig(path string) Config {
 	for _, ignoreAreaClass := range config.IgnoreAreasClasses {
 		Log("info", fmt.Sprintf("  Class: %v, Name: %s, Coordinates: %s", ignoreAreaClass.Class, ignoreAreaClass.Name, ignoreAreaClass.Coordinates))
 	}
-	//Log("info", fmt.Sprintf("Draw Ignored Areas: %t", config.StreamDrawIgnoredAreas))
-	//Log("info", fmt.Sprintf("Enable Output Stream: %t", config.EnableOutputStream))
-	//Log("info", fmt.Sprintf("Output Stream Address: %s", config.OutputStreamAddr))
 	Log("info", "************* EVENTS CONFIG *************")
 	Log("info", fmt.Sprintf("Events MQTT Host: %s", config.Events.Mqtt.Host))
 	Log("info", fmt.Sprintf("Events MQTT Port: %d", config.Events.Mqtt.Port))
@@ -1727,7 +1719,7 @@ func printHelp() {
 	fmt.Println("  -h, --help, h\t\tPrints this help message")
 	fmt.Println("  -s, --serve, s\tStarts the web server, requires: [path] [addr]")
 	fmt.Println("  -v, --version, v\tPrints the version")
-	fmt.Println("  -update, --update, update\tUpdates firescrew to the latest version")
+//	fmt.Println("  -update, --update, update\tUpdates firescrew to the latest version")
 }
 
 func handleCLIFlags() bool {
@@ -1750,7 +1742,6 @@ func handleCLIFlags() bool {
 		if len(os.Args) < 4 {
 			fmt.Fprintf(os.Stderr, "Not enough arguments provided\n")
 			fmt.Fprintf(os.Stderr, "Usage: firescrew -s [path] [addr] [optional: configfile]\n")
-            firescrewServe.ShutdownProcessFunc = shutdownSelf
 
 			return true
 		}
@@ -1760,6 +1751,7 @@ func handleCLIFlags() bool {
         if len(os.Args) >= 5 {
             firescrewServe.SetConfigPath(os.Args[4])
             firescrewServe.RestartProcessFunc = restartSelf
+            firescrewServe.ShutdownProcessFunc = shutdownSelf
 			if data, err := os.ReadFile(os.Args[4]); err == nil {
 				var partial struct {
 					PrintDebug LogLevel `json:"printDebug"`
@@ -1784,6 +1776,7 @@ func handleCLIFlags() bool {
 		fmt.Println(Version)
 		os.Exit(0)
 
+    /* Not setup yet
 	case "-update", "--update", "update":
 		osRelease := runtime.GOOS
 		arch := runtime.GOARCH
@@ -1796,6 +1789,7 @@ func handleCLIFlags() bool {
 
 		fmt.Println("Updated!")
 		os.Exit(0)
+    */
 	}
 
 	return false
@@ -1959,35 +1953,6 @@ func startRTSPWorkers(ctx context.Context, frameChannel chan FrameMsg) {
 		}
 	}()
 }
-/*
-func startRTSPWorkers(frameChannel chan FrameMsg) {
-	runtimeConfig.HiResControlChannel = make(chan RecordMsg, 10)
-	go func() {
-		for {
-			recordRTSPStream(
-				globalConfig.HiResDeviceUrl,
-				runtimeConfig.HiResControlChannel,
-				time.Duration(globalConfig.Motion.PrebufferSeconds)*time.Second,
-			)
-			time.Sleep(5 * time.Second)
-			Log("warning", "Restarting HI RTSP feed")
-            runtimeConfig.Statistics.RecordStreamRestart()
-		}
-	}()
-
-	go func() {
-		for {
-			processRTSPFeed(globalConfig.DeviceUrl, frameChannel)
-			if runtimeConfig.MotionTriggered {
-				go endMotionEvent()
-			}
-			time.Sleep(5 * time.Second)
-			Log("warning", "Restarting LO RTSP feed")
-            runtimeConfig.Statistics.RecordStreamRestart()
-		}
-	}()
-}
-*/
 
 func handleMotion(rawFrame image.Image, rgba, imgLast *image.RGBA) {
     changedPixels := CountChangedPixels(rgba, imgLast, uint8(30))
@@ -2108,18 +2073,7 @@ func processFrame(msg FrameMsg, imgLast *image.RGBA, ptime *prettyTimer.TimingSt
 		}
 	}
 
-    //var rawBuf bytes.Buffer
-    //if err := jpeg.Encode(&rawBuf, rgba, &jpeg.Options{Quality: 85}); err == nil {
-	//   latestRawFrameMu.Lock()
-	//   latestRawFrameJPEG = rawBuf.Bytes()
-	//   latestRawFrameMu.Unlock()
-    //}
-
 	handleMotion(msg.Frame, rgba, imgLast)
-
-	//if globalConfig.EnableOutputStream {
-	//	streamImage(rgba, stream)
-	//}
 
 	if imgLast == nil || imgLast.Bounds() != rgba.Bounds() {
 		imgLast = image.NewRGBA(rgba.Bounds())
@@ -2186,26 +2140,6 @@ func startStatsReporter(interval time.Duration) {
 			if totSnap.InferenceCount > 0 {
 				totAvg = totSnap.InferenceSumMs / float64(totSnap.InferenceCount)
 			}
-
-            /*
-            intInf := fmt.Sprintf("(avg: %6.1fms, min: %6.1fms, max: %6.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
-            totInf := fmt.Sprintf("(avg: %6.1fms)", totAvg)
-
-            Log("notice", fmt.Sprintf("\n"+
-               " Stats: Up Time: %s, GO Routines: %6d\n"+
-	           "         Frames Processed: %6d, Inference Count: %6d %-45s, Inference Warnings: %4d,\n"+
-	           " Totals: Frames Processed: %6d, Inference Count: %6d %-45s, Inference Warnings: %4d,\n\n"+
-               "         Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
-	           " Totals: Objects Detected: %6d, Motion Events:   %6d, Stream Restarts: %4d,\n"+
-               " Purged: Files:            %6d, Total Files:     %6d",
-               uptime, runtime.NumGoroutine(),
-               intSnap.FramesProcessed, intSnap.InferenceCount, intInf, intSnap.InferenceWarnings,
-               totSnap.FramesProcessed, totSnap.InferenceCount, totInf, totSnap.InferenceWarnings,
-               intSnap.ObjectsDetected, intSnap.MotionEvents, intSnap.StreamRestarts,
-               totSnap.ObjectsDetected, totSnap.MotionEvents, totSnap.StreamRestarts,
-               intSnap.PurgedFiles,     totSnap.PurgedFiles,
-            ))
-            */
 
             intInf := fmt.Sprintf("(avg: %6.1fms, min: %6.1fms, max: %6.1fms)", intAvg, intSnap.InferenceMinMs, intSnap.InferenceMaxMs)
             totInf := fmt.Sprintf("(avg: %6.1fms)", totAvg)
@@ -2633,145 +2567,6 @@ func findObjectPosition(object TrackedObject) bool {
 	return false
 }
 
-/*
-func streamImage(img *image.RGBA, stream *mjpeg.Stream) {
-	// Draw ignore areas from IgnoreAreasClasses
-	if globalConfig.StreamDrawIgnoredAreas {
-        
-		for _, ignoreAreaClass := range globalConfig.IgnoreAreasClasses {
-
-            if ignoreAreaClass.Left == 0 && ignoreAreaClass.Top == 0 && ignoreAreaClass.Right == 0 && ignoreAreaClass.Bottom == 0 {
-			    continue
-		    }
-            // Use Lo-Res config coordinates directly
-			scaledLeft := ignoreAreaClass.Left
-			scaledTop := ignoreAreaClass.Top
-			scaledRight := ignoreAreaClass.Right
-			scaledBottom := ignoreAreaClass.Bottom
-
-			rect := image.Rect(scaledLeft, scaledTop, scaledRight, scaledBottom)
-			ob.DrawRectangle(img, rect, color.RGBA{255, 0, 0, 255}, 2)
-
-			boxWidth := scaledRight - scaledLeft
-			boxHeight := scaledBottom - scaledTop
-			boxName := ignoreAreaClass.Name
-
-			// Inline Helper Function to apply a 1px black shadow to any text printed here
-			drawLabelWithShadow := func(text string, pt image.Point) {
-				// Draw the black drop-shadow offset slightly down and right
-				shadowPoint := image.Point{X: pt.X + 1, Y: pt.Y + 1}
-				ob.AddLabelWithTTF(img, text, shadowPoint, color.RGBA{0, 0, 0, 255}, 12.0)
-
-				// Draw the primary orange label cleanly over top
-				ob.AddLabelWithTTF(img, text, pt, color.RGBA{255, 165, 0, 255}, 12.0)
-			}
-
-			// Calculate maximum capacity for both orientations
-			maxHorizChars := (boxWidth - 8) / 8
-			if boxHeight < 15 {
-				maxHorizChars = 0
-			}
-
-			verticalName := strings.ReplaceAll(boxName, " ", "")
-			maxVertChars := (boxHeight - 10) / 14
-			if boxWidth < 10 {
-				maxVertChars = 0
-			}
-
-			nameLen := len(boxName)
-			vertLen := len(verticalName)
-
-			// Determine best fit layout automatically using our helper
-			if maxHorizChars >= nameLen {
-				// Perfect Fit: Fits beautifully horizontally
-				textY := scaledTop + 15
-				if textY > scaledBottom {
-					textY = scaledBottom - 2
-				}
-
-				drawLabelWithShadow(boxName, image.Point{X: scaledLeft + 5, Y: textY})
-
-			} else if maxVertChars >= vertLen && maxVertChars > maxHorizChars {
-				// Smart Transition: Doesn't fit horizontally, but fits perfectly vertically!
-				for idx, char := range verticalName {
-					drawLabelWithShadow(string(char), image.Point{X: scaledLeft + 4, Y: scaledTop + 15 + (idx * 14)})
-				}
-
-			} else {
-				// Fallback Truncation: Choose the direction that displays the most characters
-				if maxHorizChars >= maxVertChars && maxHorizChars > 0 {
-					// Truncate horizontally
-					displayText := boxName
-					if maxHorizChars > 3 {
-						displayText = displayText[:maxHorizChars-3] + "..."
-					} else {
-						displayText = displayText[:maxHorizChars]
-					}
-
-					textY := scaledTop + 15
-					if textY > scaledBottom {
-						textY = scaledBottom - 2
-					}
-					drawLabelWithShadow(displayText, image.Point{X: scaledLeft + 5, Y: textY})
-
-				} else if maxVertChars > maxHorizChars && maxVertChars > 0 {
-					// Truncate vertically
-					for idx, char := range verticalName {
-						if idx >= maxVertChars {
-							break
-						}
-						displayChar := string(char)
-						if idx == maxVertChars-1 && vertLen > maxVertChars {
-							displayChar = "."
-						}
-						drawLabelWithShadow(displayChar, image.Point{X: scaledLeft + 4, Y: scaledTop + 15 + (idx * 14)})
-					}
-				}
-				// If both capacities are 0, it skips rendering entirely to prevent stream clutter
-			}
-		}
-	}
-
-	// Encode the RGBA image to JPEG
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, nil); err != nil {
-		return
-	}
-
-	// Stream video over HTTP
-	stream.UpdateJPEG(buf.Bytes())
-}
-func startWebcamStream(stream *mjpeg.Stream) {
-	mux := http.NewServeMux()
-	mux.Handle("/", stream)
-
-	server := &http.Server{
-		Addr:         globalConfig.OutputStreamAddr,
-		ReadTimeout:  60 * time.Second,
-		WriteTimeout: 0,
-		Handler:      mux,
-	}
-
-	var ln net.Listener
-	var err error
-	for attempt := 1; attempt <= 10; attempt++ {
-		ln, err = net.Listen("tcp", globalConfig.OutputStreamAddr)
-		if err == nil {
-			break
-		}
-		Log("warning", fmt.Sprintf("Port %s busy (attempt %d/10), retrying in 300ms...", globalConfig.OutputStreamAddr, attempt))
-		time.Sleep(300 * time.Millisecond)
-	}
-	if err != nil {
-		Log("error", fmt.Sprintf("Output stream server error: %v", err))
-		return
-	}
-
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		Log("error", fmt.Sprintf("Output stream server error: %v", err))
-	}
-}
-*/
 func establishConnection() error {
 	d := net.Dialer{}
 	var err error
@@ -3453,8 +3248,6 @@ func reloadConfigFromDisk(path string) (bool, error) {
 		oldCfg.HiResDeviceUrl != newCfg.HiResDeviceUrl ||
 		oldCfg.LoStreamParamBypass != newCfg.LoStreamParamBypass ||
 		oldCfg.HiStreamParamBypass != newCfg.HiStreamParamBypass ||
-		//oldCfg.EnableOutputStream != newCfg.EnableOutputStream ||
-		//oldCfg.OutputStreamAddr != newCfg.OutputStreamAddr ||
 		oldCfg.Video.WebUIAddr != newCfg.Video.WebUIAddr ||
 		oldCfg.Video.WebUIDir != newCfg.Video.WebUIDir ||
 		oldCfg.Video.LoStreamFrameDivisor != newCfg.Video.LoStreamFrameDivisor ||
