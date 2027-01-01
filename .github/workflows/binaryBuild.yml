@@ -117,25 +117,17 @@ jobs:
     name: Publish Release
     needs: build
     runs-on: ubuntu-latest
-    env:
-      TAG: latest
-      RELEASE_NAME: Latest release
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Download all built binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
           path: /tmp/build
           merge-multiple: true
 
-      - name: Download releaseMaker
-        run: wget https://github.com -O /tmp/releaseMaker && chmod +x /tmp/releaseMaker
-
-      - name: Replace Existing Release & Upload Artifacts
-        run: |
-          RELEASE_DATE="$(date +'%Y-%m-%d_%H:%M:%S')"
-          /tmp/releaseMaker replace "${{ github.repository }}" "${{ env.TAG }}" "${{ env.RELEASE_NAME }}" "Latest release ${RELEASE_DATE}"
-          cd /tmp/build
-          for file in *; do
-            /tmp/releaseMaker upload "${{ github.repository }}" "${{ env.TAG }}" "$file" "$file"
-          done
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Release' }}
+          files: /tmp/build/*
+          generate_release_notes: true
