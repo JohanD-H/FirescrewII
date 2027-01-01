@@ -63,7 +63,7 @@ jobs:
             os: windows-11-arm
             goos: windows
             goarch: arm64
-            cc: gcc
+            cc: clang
             ext: ".exe"
             build_rtsp: false
 
@@ -85,7 +85,7 @@ jobs:
         shell: pwsh
         run: |
           C:\msys64\usr\bin\bash -lc "pacman --noconfirm -S --needed mingw-w64-clang-aarch64-toolchain"
-          echo "C:\msys64\clangarm64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\msys64\clangarm64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install dependencies
         run: go mod download
