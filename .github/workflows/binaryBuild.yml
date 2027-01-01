@@ -60,19 +60,19 @@ jobs:
             build_rtsp: false
           
           - name: windows-arm64
-            os: windows-latest
+            os: windows-11-arm
             goos: windows
             goarch: arm64
-            cc: clang
+            cc: gcc
             ext: ".exe"
             build_rtsp: false
 
     steps:
       - name: Checkout the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '*'
 
