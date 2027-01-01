@@ -1,16 +1,69 @@
+name: Build and Release
+
 on:
   push:
     branches:
       - main
-name: Build and Release
+
+permissions:
+  contents: write
+
 jobs:
-  build_and_release:
-    runs-on: ubuntu-latest
-    env: # Define environment variables here
-      TAG: latest
-      RELEASE_NAME: Latest release
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      BINARY_PREFIX: ${{ github.event.repository.name }}
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            cc: gcc
+            ext: ""
+            build_rtsp: true
+
+          - name: linux-arm64
+            os: ubuntu-latest
+            goos: linux
+            goarch: arm64
+            cc: aarch64-linux-gnu-gcc
+            ext: ""
+            build_rtsp: true
+
+          - name: darwin-arm64
+            os: macos-latest
+            goos: darwin
+            goarch: arm64
+            cc: clang
+            ext: ""
+            build_rtsp: false
+
+          - name: darwin-amd64
+            os: macos-latest
+            goos: darwin
+            goarch: amd64
+            cc: clang
+            ext: ""
+            build_rtsp: false
+
+          - name: windows-amd64
+            os: windows-latest
+            goos: windows
+            goarch: amd64
+            cc: gcc
+            ext: ".exe"
+            build_rtsp: false
+          
+          - name: windows-arm64
+            os: windows-latest
+            goos: windows
+            goarch: arm64
+            cc: clang
+            ext: ".exe"
+            build_rtsp: false
+
     steps:
       - name: Checkout the repository
         uses: actions/checkout@v4
@@ -18,55 +71,68 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '*' # Use the latest stable version of Go          
+          go-version: '*'
 
-      - name: Set release date
-        run: echo "RELEASE_DATE=$(date +'%Y-%m-%d_%H:%M:%S')" >> $GITHUB_ENV
-        
-        # Set the RELEASE_BODY using RELEASE_DATE
-      - name: Set RELEASE_BODY
-        run: echo "RELEASE_BODY=Latest release ${{ env.RELEASE_DATE }}" >> $GITHUB_ENV
+      - name: Install ARM64 C cross-compiler
+        if: matrix.name == 'linux-arm64'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Set up Windows ARM64 C compiler
+        if: matrix.name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash -lc "pacman --noconfirm -S --needed mingw-w64-clang-aarch64-toolchain"
+          echo "C:\msys64\clangarm64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install dependencies
         run: go mod download
 
-      - name: Download lib.tgz for object detection
-        run: curl -L https://7ff.org/lib.tgz -o pkg/objectPredict/lib.tgz
+      - name: Build binary
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CC: ${{ matrix.cc }}
+        run: |
+          mkdir -p dist
+          RELEASE_DATE="$(date +'%Y-%m-%d_%H:%M:%S')"
+          PREFIX="${GITHUB_REPOSITORY#*/}"
+          go build -ldflags "-X 'main.Version=${RELEASE_DATE}'" -o "dist/${PREFIX}.${{ matrix.goos }}.${{ matrix.goarch }}${{ matrix.ext }}"
+
+          if [ "${{ matrix.build_rtsp }}" = "true" ]; then
+            (cd demoStream/rtspServer && go build -ldflags "-X 'main.Version=${RELEASE_DATE}'" -o "../../dist/rtspServer.${{ matrix.goos }}.${{ matrix.goarch }}")
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: dist/*
+
+  publish:
+    name: Publish Release
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: latest
+      RELEASE_NAME: Latest release
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download all built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/build
+          merge-multiple: true
 
       - name: Download releaseMaker
-        run: wget https://github.com/8ff/releaseMaker/releases/download/latest/releaseMaker.linux.amd64 -O /tmp/releaseMaker && chmod +x /tmp/releaseMaker
-      
-      - name: Build Darwin ARM64 binary
-        run: GOOS=darwin GOARCH=arm64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.darwin.arm64"
-      
-      - name: Build Darwin AMD64 binary
-        run: GOOS=darwin GOARCH=amd64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.darwin.amd64"
-      
-      - name: Build Linux ARM64 binary
-        run: GOOS=linux GOARCH=arm64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.linux.arm64"
-      
-      - name: Build Linux AMD64 binary
-        run: GOOS=linux GOARCH=amd64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.linux.amd64"
+        run: wget https://github.com -O /tmp/releaseMaker && chmod +x /tmp/releaseMaker
 
-      - name: Build Windows AMD64 binary
-        run: GOOS=windows GOARCH=amd64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.windows.amd64.exe"
-
-      - name: Build Windows ARM64 binary
-        run: GOOS=windows GOARCH=arm64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/${{ env.BINARY_PREFIX }}.windows.arm64.exe"
-
-      - name: Build Linux ARM64 RTSP Server binary
-        run: cd demoStream/rtspServer; GOOS=linux GOARCH=arm64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/rtspServer.linux.arm64"
-
-      - name: Build Linux AMD64 RTSP Server binary
-        run: cd demoStream/rtspServer; GOOS=linux GOARCH=amd64 go build -ldflags "-X 'main.Version=${{ env.RELEASE_DATE }}'" -o "/tmp/build/rtspServer.linux.amd64"
-
-
-      - name: Replace Existing Release
-        run: /tmp/releaseMaker replace ${{ github.repository }} ${{ env.TAG }} "${{ env.RELEASE_NAME }}" "${{ env.RELEASE_BODY }}"
-
-      - name: Upload the artifacts
+      - name: Replace Existing Release & Upload Artifacts
         run: |
+          RELEASE_DATE="$(date +'%Y-%m-%d_%H:%M:%S')"
+          /tmp/releaseMaker replace "${{ github.repository }}" "${{ env.TAG }}" "${{ env.RELEASE_NAME }}" "Latest release ${RELEASE_DATE}"
           cd /tmp/build
           for file in *; do
-            /tmp/releaseMaker upload ${{ github.repository }} ${{ env.TAG }} $file $file
+            /tmp/releaseMaker upload "${{ github.repository }}" "${{ env.TAG }}" "$file" "$file"
           done
