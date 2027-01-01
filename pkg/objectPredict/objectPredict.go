@@ -131,7 +131,7 @@ func Init(opt Config) (*Client, error) {
 		}
 		client.LibPath = filepath.Join(libDir, "linux_arm64_cpu", "libonnxruntime.so")
 
-		case hostOs == "windows" && hostArch == "amd64":
+	case hostOs == "windows" && hostArch == "amd64":
 		if opt.EnableCoreMl {
 			return &Client{}, fmt.Errorf("coreml not supported on windows/amd64")
 		}
@@ -159,6 +159,11 @@ func Init(opt Config) (*Client, error) {
 			client.LibPath = filepath.Join(libDir, "windows_amd64_cpu", "onnxruntime.dll")
 		}
 
+	case hostOs == "windows" && hostArch == "arm64":
+		if opt.EnableCoreMl || opt.EnableCuda || opt.EnableOpenVINO {
+			return &Client{}, fmt.Errorf("coreml, cuda, and openvino not supported on windows/arm64")
+		}
+		client.LibPath = filepath.Join(libDir, "windows_arm64_cpu", "onnxruntime.dll")
 
 	default:
 		return &Client{}, fmt.Errorf("unsupported OS or architecture: %s/%s", hostOs, hostArch)
